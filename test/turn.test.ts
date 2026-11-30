@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
 import type { KeikiTurnContext } from '@onkeiki/ai-sdk'
+import { signTurnAuth } from '@onkeiki/channels'
 import { MockLanguageModelV4 } from 'ai/test'
 import { createInstinctHandler, createInstinctTurn } from '../src/turn'
 
@@ -176,6 +177,7 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
 })
 
 test.each([true, false])('signed push consumes a mid-turn correction only after a successful reply (success=%j)', async (replySucceeds) => {
+  const secret = 'fixture-secret'
   const requests: { path: string; body: unknown }[] = []
   const arrival = { sequence: 1, messages: [
     { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
@@ -187,6 +189,13 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
     port: 0,
     async fetch(request) {
       const url = new URL(request.url)
+      if (url.pathname === '/actions') {
+        const now = Math.floor(Date.now() / 1000)
+        const authenticated = [now, now - 1].some((nowSec) => request.headers.get('Authorization') === `Bearer ${signTurnAuth({
+          signingSecret: secret, agentId: 'agent-test', turnId: 'turn-test', nowSec,
+        })}`)
+        if (!authenticated) return Response.json({ error: 'unauthorized' }, { status: 401 })
+      }
       if (url.pathname === '/arrivals') {
         const listed = ++pulls === 2 && url.searchParams.get('after') === '0' ? [arrival] : []
         return Response.json({ arrivals: listed })
@@ -214,7 +223,6 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
       { ...answer, content: [{ type: 'text', text: 'Using $130.' }] },
     ] })
     let completed: Promise<unknown> | undefined
-    const secret = 'fixture-secret'
     const handler = createInstinctHandler({
       signingSecret: secret,
       waitUntil: (run) => { completed = run },
