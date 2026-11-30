@@ -19,6 +19,7 @@ export function createState(path: string, sendReminder?: SendReminder) {
     CREATE INDEX IF NOT EXISTS reminders_due ON reminders(failed, next_attempt);
   `)
   const noteKey = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,59}$/)
+  const page = z.object({ offset: z.number().int().nonnegative().optional() })
   const findNote = db.query<{ value: string }, [string, string]>('SELECT value FROM notes WHERE sender = ? AND key = ?')
   const removeNote = db.transaction((sender: string, key: string) => {
     db.run('DELETE FROM reminders WHERE sender = ? AND note = ?', [sender, key])
@@ -30,9 +31,9 @@ export function createState(path: string, sendReminder?: SendReminder) {
     tools(sender: string) {
       return {
         list_notes: tool({
-          description: 'Read the contact’s saved non-sensitive preferences and open errands.',
-          inputSchema: z.object({}),
-          execute: () => db.query('SELECT key, value FROM notes WHERE sender = ? ORDER BY key LIMIT 50').all(sender),
+          description: 'Read up to 50 saved preferences or errands, ordered by key. Increase offset by 50 to read another page.',
+          inputSchema: page,
+          execute: ({ offset = 0 }) => db.query('SELECT key, value FROM notes WHERE sender = ? ORDER BY key LIMIT 50 OFFSET ?').all(sender, offset),
         }),
         save_note: tool({
           description: 'Save or correct one explicitly requested non-sensitive preference or open errand.',
@@ -66,9 +67,9 @@ export function createState(path: string, sendReminder?: SendReminder) {
             },
           }),
           list_reminders: tool({
-            description: 'List this contact’s pending reminders and any failed deliveries.',
-            inputSchema: z.object({}),
-            execute: () => db.query('SELECT id, due, text, failed FROM reminders WHERE sender = ? ORDER BY due DESC LIMIT 20').all(sender),
+            description: 'List up to 20 pending or failed reminders, soonest first. Increase offset by 20 to read another page.',
+            inputSchema: page,
+            execute: ({ offset = 0 }) => db.query('SELECT id, due, text, failed FROM reminders WHERE sender = ? ORDER BY due, id LIMIT 20 OFFSET ?').all(sender, offset),
           }),
           cancel_reminder: tool({
             description: 'Cancel one pending reminder belonging to this contact.',

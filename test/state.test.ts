@@ -58,6 +58,30 @@ test('local reminders are sent once and closed errands are skipped', async () =>
   }
 })
 
+test('saved notes and reminders have more pages and the next due reminder can be cancelled', async () => {
+  const state = createState(':memory:', async () => 'accepted')
+  try {
+    const tools = state.tools(sender)
+    for (let i = 0; i <= 50; i++) {
+      await tools.save_note.execute!({ key: `note-${i.toString().padStart(2, '0')}`, value: 'open' }, options)
+    }
+    expect(await tools.list_notes.execute!({}, options)).toHaveLength(50)
+    expect(await tools.list_notes.execute!({ offset: 50 }, options)).toEqual([{ key: 'note-50', value: 'open' }])
+
+    const start = Date.now() + 60_000
+    for (let i = 0; i <= 20; i++) {
+      await tools.schedule_reminder!.execute!({ at: new Date(start + i * 1000).toISOString(), text: `Errand ${i}` }, options)
+    }
+    const first = await tools.list_reminders!.execute!({}, options) as { id: string; due: number }[]
+    expect(first).toHaveLength(20)
+    expect(first[0]?.due).toBe(start)
+    expect(await tools.list_reminders!.execute!({ offset: 20 }, options)).toEqual([expect.objectContaining({ due: start + 20_000 })])
+    expect(await tools.cancel_reminder!.execute!({ id: first[0]!.id }, options)).toEqual({ cancelled: true })
+  } finally {
+    state.close()
+  }
+})
+
 test('reminder delivery reuses one send key and ignores numbers removed from the allowlist', async () => {
   const calls: Array<{ key: string | null; body: unknown }> = []
   const mockFetch: typeof fetch = Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
