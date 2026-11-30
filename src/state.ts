@@ -15,7 +15,10 @@ type SendOutcome = {
 }
 type SendReminder = (message: Pick<Reminder, 'id' | 'sender' | 'text'>) => Promise<SendOutcome>
 
-export function createState(path: string, sendReminder?: SendReminder, runErrand?: RunErrand) {
+/** Writes the one-line check-in for a finished errand nobody answered. Empty skips it. */
+export type FollowUp = { timeZone: string; write(errand: { request: string; result: string }): Promise<string> }
+
+export function createState(path: string, sendReminder?: SendReminder, runErrand?: RunErrand, followUp?: FollowUp) {
   const db = new Database(path, { create: true, strict: true })
   db.exec(`
     CREATE TABLE IF NOT EXISTS notes (
@@ -37,6 +40,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     );
     CREATE INDEX IF NOT EXISTS errands_status ON errands(status, created);
     CREATE INDEX IF NOT EXISTS errands_sender ON errands(sender, created);
+    CREATE TABLE IF NOT EXISTS follow_ups (errand TEXT PRIMARY KEY, sent INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS history (sender TEXT PRIMARY KEY, messages TEXT NOT NULL, updated INTEGER NOT NULL);
   `)
   const noteKey = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,59}$/)
@@ -198,9 +202,34 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
         db.run('UPDATE errands SET status = ?, result = ?, updated = ? WHERE id = ?',
           [failed ? 'failed' : 'done', JSON.stringify({ texts, send: outcomes }), Date.now(), errand.id])
         saveHistory(errand.sender, [...loadHistory(errand.sender), { role: 'assistant', content: texts.join('\n') }])
+        // Anything saved to the thread after this moment means they answered, so no check-in.
+        db.run('UPDATE errands SET updated = (SELECT updated FROM history WHERE sender = ?) WHERE id = ?', [errand.sender, errand.id])
         db.run('DELETE FROM errands WHERE sender = ? AND created < ?', [errand.sender, Date.now() - 30 * 24 * 60 * 60 * 1000])
       } finally {
         working = undefined
+      }
+    },
+    /** One check-in per finished errand the contact never answered, 20 to 48 hours later, 9am to 7pm their time. */
+    async runFollowUps(now = Date.now()) {
+      if (!sendReminder || !followUp) return
+      const hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone: followUp.timeZone }).format(now))
+      if (hour < 9 || hour >= 19) return
+      const errand = db.query<{ id: string; sender: string; request: string; result: string }, [number, number]>(`
+        SELECT e.id, e.sender, e.request, e.result FROM errands e
+        JOIN history h ON h.sender = e.sender AND h.updated <= e.updated
+        WHERE e.status = 'done' AND e.updated BETWEEN ? AND ?
+          AND NOT EXISTS (SELECT 1 FROM follow_ups f WHERE f.errand = e.id)
+        ORDER BY e.updated LIMIT 1
+      `).get(now - 48 * 60 * 60_000, now - 20 * 60 * 60_000)
+      if (!errand) return
+      // Recorded first, so a crash or a failed send never texts the same check-in twice.
+      db.run('INSERT INTO follow_ups VALUES (?, ?)', [errand.id, now])
+      const text = (await followUp.write(errand).catch(() => '')).trim().slice(0, 300)
+      if (!text) return
+      const outcome = await sendReminder({ id: 'follow-up-' + errand.id, sender: errand.sender, text })
+        .catch((): SendOutcome => ({ status: 'retry', code: 'transport_error' }))
+      if (outcome.status === 'accepted' || outcome.status === 'queued') {
+        saveHistory(errand.sender, [...loadHistory(errand.sender), { role: 'assistant', content: text }])
       }
     },
     async deliverDue(now = Date.now()) {

@@ -111,3 +111,38 @@ test('errand results become short bubbles with only searched links', () => {
     ['https://farmgirlflowers.com/peonies'],
   )).toEqual(['Farmgirl peonies, $64 delivered Saturday.', 'UrbanStems is $79.', 'https://farmgirlflowers.com/peonies'])
 })
+
+test('checks in once on an unanswered errand, in daytime only, and never after they replied', async () => {
+  const sent: string[] = []
+  const state = createState(':memory:', async ({ text }) => {
+    sent.push(text)
+    return { status: 'accepted' }
+  }, async () => ['Trello fits five people'], { timeZone: 'UTC', write: async ({ request }) => 'did you set up ' + request + '?' })
+  try {
+    state.history.save(sender, [{ role: 'user', content: 'compare' }])
+    state.errands!.start(sender, 'trello')
+    await state.runErrands()
+    sent.length = 0
+    const done = Date.now()
+    const at = (hoursLater: number, hour: number) => new Date(done + hoursLater * 3_600_000).setUTCHours(hour, 0, 0, 0)
+
+    await state.runFollowUps(done + 3_600_000)
+    await state.runFollowUps(at(30, 3))
+    await state.runFollowUps(at(30, 22))
+    expect(sent).toEqual([])
+    await state.runFollowUps(at(30, 12))
+    await state.runFollowUps(at(31, 13))
+    expect(sent).toEqual(['did you set up trello?'])
+    expect(state.history.load(sender).at(-1)).toEqual({ role: 'assistant', content: 'did you set up trello?' })
+
+    state.errands!.start(sender, 'asana')
+    await state.runErrands()
+    await Bun.sleep(5)
+    state.history.save(sender, [...state.history.load(sender), { role: 'user', content: 'thanks, going with trello' }])
+    sent.length = 0
+    await state.runFollowUps(at(30, 12))
+    expect(sent).toEqual([])
+  } finally {
+    state.close()
+  }
+})

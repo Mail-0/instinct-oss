@@ -51,3 +51,18 @@ export function createErrandWorker(model: LanguageModel, voice: string, search?:
     return toBubbles(result.text, found)
   }
 }
+
+export function createFollowUpWriter(model: LanguageModel, voice: string) {
+  return async ({ request, result }: { request: string; result: string }) => {
+    const { text } = await generateText({
+      model,
+      instructions: [
+        voice,
+        'Yesterday you texted the result of an errand and they never answered. Write one text, under 15 words, asking whether they did it or still want a hand.',
+        'Name the specific thing. No greeting, no recap, no emoji, no em dashes. If a check-in would be odd or pushy for this errand, reply with nothing.',
+      ].join('\n'),
+      prompt: 'They asked: ' + request.slice(0, 600) + '\n\nYou texted: ' + result.slice(0, 1200),
+    })
+    return toBubbles(text)[0] ?? ''
+  }
+}
