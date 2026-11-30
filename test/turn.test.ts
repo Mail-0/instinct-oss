@@ -129,6 +129,34 @@ test('a source-only bubble does not suppress the final answer', async () => {
   expect(state.delivered.map(({ text }) => text)).toEqual(['https://example.org/train', 'Direct answer.'])
 })
 
+test('progress, reply, and final text drop prose em dashes without changing source URLs', async () => {
+  const state = fixture()
+  const url = 'https://example.org/timetable—friday'
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('acknowledge', { text: 'ok — checking trains', reply_to_message_id: 'first' }, 'ack')),
+    step(call('acknowledge', { text: 'still checking', reply_to_message_id: 'first' }, 'again')),
+    step(call('reply', { text: 'Take the 5:42 — it runs 5—7 days a week.', reply_to_message_id: 'first' }, 'train')),
+    step(call('reply', { text: url, reply_to_message_id: 'first' }, 'source')),
+    { ...answer, content: [{ type: 'text', text: 'Monday—Friday costs $50—$80.' }] },
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(state.delivered.map(({ text }) => text)).toEqual([
+    'ok - checking trains', 'Take the 5:42 - it runs 5-7 days a week.', url, 'Monday - Friday costs $50-$80.',
+  ])
+})
+
+test('a progress bubble does not suppress the final answer to a single text', async () => {
+  const state = fixture({ messages: [{ text: 'Find a train.', content: '[Message; message_id=train]\nFind a train.', messageId: 'train' }] })
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('acknowledge', { text: 'checking the timetable', reply_to_message_id: 'train' }, 'ack')),
+    answer,
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
+    ['checking the timetable', 'train'], ['Direct answer.', 'train'],
+  ])
+})
+
 test('a Keiki-managed loop is ignored entirely', async () => {
   const model = new MockLanguageModelV4({ doGenerate: answer })
   const state = fixture({ quietLoop: true })
@@ -176,7 +204,7 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
   expect(model.doGenerateCalls).toHaveLength(0)
 })
 
-test.each([true, false])('signed push consumes a mid-turn correction only after a successful reply (success=%j)', async (replySucceeds) => {
+test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves corrections without a delivered reply (%s)', async (replyStatus) => {
   const secret = 'fixture-secret'
   const requests: { path: string; body: unknown }[] = []
   const arrival = { sequence: 1, messages: [
@@ -189,7 +217,7 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
     port: 0,
     async fetch(request) {
       const url = new URL(request.url)
-      if (url.pathname === '/actions') {
+      if (url.pathname === '/actions' || url.pathname === '/messages') {
         const now = Math.floor(Date.now() / 1000)
         const authenticated = [now, now - 1].some((nowSec) => request.headers.get('Authorization') === `Bearer ${signTurnAuth({
           signingSecret: secret, agentId: 'agent-test', turnId: 'turn-test', nowSec,
@@ -202,7 +230,7 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
       }
       const body = await request.json().catch(() => null)
       requests.push({ path: url.pathname, body })
-      if (url.pathname === '/messages' && !replySucceeds) {
+      if (url.pathname === '/messages' && replyStatus === 'rejected' && body?.text !== 'ok - checking') {
         return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
       }
       return Response.json({ ok: true })
@@ -217,10 +245,13 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
       step(call('react_to_message', { message_id: 'first', emoji: '🔍' }, 'start')),
       step(
         call('react_to_message', { message_id: 'third', emoji: '👀' }, 'correction'),
+        call('acknowledge', { text: 'ok — checking', reply_to_message_id: 'third' }, 'ack-correction'),
         call('reply', { text: 'Should not be sent.', reply_to_message_id: 'flagged' }, 'flagged'),
       ),
-      step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
-      { ...answer, content: [{ type: 'text', text: 'Using $130.' }] },
+      ...(replyStatus === 'missing' ? [{ ...answer, content: [] }] : [
+        step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
+        { ...answer, content: [{ type: 'text' as const, text: 'Using $130.' }] },
+      ]),
     ] })
     let completed: Promise<unknown> | undefined
     const handler = createInstinctHandler({
@@ -246,11 +277,12 @@ test.each([true, false])('signed push consumes a mid-turn correction only after 
       expect.objectContaining({ action: 'react', messageId: 'third', emoji: '👀' }),
     ])
     expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
-      expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' }),
+      expect.objectContaining({ text: 'ok - checking', replyToMessageId: 'third' }),
+      ...(replyStatus === 'missing' ? [] : [expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' })]),
     ])
-    expect(requests).toContainEqual({ path: '/complete', body: replySucceeds
+    expect(requests).toContainEqual({ path: '/complete', body: replyStatus === 'delivered'
       ? { status: 'completed', consumedArrivals: [1] }
-      : { status: 'failed', error: 'message_delivery_failed:recipient_reply_required' } })
+      : { status: 'failed', error: replyStatus === 'missing' ? 'progress_without_reply' : 'message_delivery_failed:recipient_reply_required' } })
     expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
   } finally {
     await transport.stop(true)
