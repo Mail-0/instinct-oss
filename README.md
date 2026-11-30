@@ -1,6 +1,6 @@
 # Instinct OSS: an open-source iMessage personal assistant
 
-Instinct OSS is an open-source starter for building an Instinct-style personal assistant on [Keiki](https://onkeiki.com). Text it to look up travel, get a grocery cart ready, remember an aisle-seat preference, or set a reminder. The personality is terse and practical: it leads with what it found and says plainly what's still on you.
+Instinct OSS is an open-source iMessage assistant built on [Keiki](https://onkeiki.com). Text it to look up travel, get a cart ready, remember an aisle-seat preference, or set a reminder. It answers in short bubbles, uses tapbacks to acknowledge longer work, and threads separate answers back to the messages they address.
 
 ## What can I text it?
 
@@ -12,7 +12,7 @@ Instinct OSS is an open-source starter for building an Instinct-style personal a
 | “Remind me in 10 minutes to call the dentist.” | Schedules a message back in the same thread. Ask it to list or cancel reminders anytime. |
 | “If I haven't picked a train by 8 pm Eastern, remind me.” | Schedules a requested follow-up and stays quiet if the errand is closed. |
 
-## How do I run it?
+## Try it in Keiki
 
 1. Install [Bun](https://bun.sh) and sign in to [Keiki](https://onkeiki.com). Your org needs API-key access and a plan that supports the managed tools and messaging.
 2. Create a new key in **Settings → API Keys**. For a scoped key, SDK sync needs write access to agents, tools, config, alerts, and capabilities. Keep this key separate from other agents.
@@ -26,17 +26,26 @@ Instinct OSS is an open-source starter for building an Instinct-style personal a
    bun run sync
    ```
 
-3. Open **Instinct OSS** in Keiki. In **Test**, try “remember I like an aisle seat” to check the voice and inspect its tool calls. Then attach an [iMessage line](https://onkeiki.com/docs/channels#imessage-lines) under **Channels**. If a shared iMessage number is available on your plan, use its join link. To check actual delivery, text a short reminder from Messages and wait for it in the same thread; **Test** is not a real delivery test.
+3. Open **Instinct OSS** in Keiki. In **Test**, try “remember I like an aisle seat” to check the voice and inspect its tool calls. Keep the line disconnected in this mode for private use: the hosted starter does not restrict who can trigger a turn over iMessage.
 
-Keiki hosts the agent and runs its [browser, schedules and conversation](https://onkeiki.com/docs/cloud-agents). The starter installs Keiki's official Instinct capability for per-user errand and preference storage. No separate web server, database, cron service, or model API key is required. Browser work depends on what each site supports.
+For this dashboard preview, Keiki hosts the model loop. In both modes, Keiki runs the browser, reminders, conversation history, iMessage line, and per-user errand and preference storage. Browser work depends on what each site supports.
 
 Sync enables steering, but the SDK does not sync timing or mid-turn policy. The hosted agent uses the Keiki policy on its key. To stop active work when a new text arrives instead of waiting for the next tool boundary, set `steering_config.midTurnStrategy` to `interrupt` via the [developer API](https://onkeiki.com/docs/cloud-agents#developer-rest-api) using a dedicated org-wide key; it applies to that key's agents.
+
+## Self-host it and text it
+
+1. Complete the quickstart without attaching a line. Generate the agent's **signing secret** in Keiki's [external harness settings](https://onkeiki.com/docs/external-harness#configure-an-agent).
+2. On your Bun host, set `KEIKI_SIGNING_SECRET`, `OPENAI_API_KEY`, and `KEIKI_ALLOWED_SENDERS` in the environment. Use a comma-separated list of full phone numbers such as `+12025550123`. Run `bun start` and expose the server behind HTTPS. It listens on port 8789 by default; `/healthz` returns its health status.
+3. In the environment where you sync, set `KEIKI_DISPATCH_URL` to your public HTTPS endpoint ending in `/keiki/turn`, then run `bun run sync` again with the same agent name and Keiki API key. The OpenAI key and signing secret stay on your server and are not sent by sync.
+4. Attach an [iMessage line](https://onkeiki.com/docs/channels#imessage-lines) under **Channels**, with group chats off. Text it from an approved number. Try two unrelated questions in quick succession to see separate reply lines, then send a longer travel search to see a tapback before the result.
+
+Your server runs the model and rejects unsigned dispatches. Only approved 1:1 phone-number conversations can run the model or errand tools. Group chats and Apple ID email handles aren't supported in this private mode. This isn't a standalone iMessage provider; Keiki still runs the line and managed tools.
 
 ## What can I customize?
 
 Edit [the personality and tool instructions](src/prompt.ts) or [the agent configuration](src/agent.ts), then run `bun run sync` with the same key and agent name. Changing the name or key can create a separate agent. Set `KEIKI_AGENT_NAME` before the first sync if you want a different name.
 
-The starter is intended for a private 1:1 thread with someone you authorize. It is instructed to stop before buying, booking, or sending anything to a third party. For a site that needs a login or final confirmation, it uses Keiki's [browser handoff](https://onkeiki.com/docs/capabilities) so you can take over. Don't paste passwords, payment details, or one-time codes into Messages. Review the live page before submitting. Wallet checkout, phone calls, and email or calendar integrations are not configured by this starter.
+The assistant is instructed to stop before buying, booking, or sending anything to a third party. For a site that needs a login or final confirmation, it uses Keiki's [browser handoff](https://onkeiki.com/docs/capabilities) so you can take over. Don't paste passwords, payment details, or one-time codes into Messages. Review the live page before submitting. Wallet checkout, phone calls, and email or calendar integrations are not configured.
 
 ## How do I test changes?
 
@@ -45,6 +54,6 @@ bun run typecheck
 bun test
 ```
 
-The tests run the real SDK against a local stub, with no Keiki account or iMessage line. Use the quickstart to check live behavior.
+The tests use local fixtures without a Keiki account, model key, or iMessage line. Use the self-hosted setup to check live behavior.
 
-Independent example inspired by [Instinct](https://instinct.com/) and the errand workflow in Merit Systems' [OpenInstinct](https://github.com/Merit-Systems/OpenInstinct). Not affiliated with either project. Starter source is [MIT licensed](LICENSE); Keiki is the managed runtime.
+Independent example inspired by [Nizar's Instinct study](https://x.com/nizzyabi/status/2120194267066863738), [Pablo's tapbacks and reply lines](https://www.linkedin.com/posts/nizzyabi_i-built-an-agent-on-onkeiki-called-pablo-activity-7526355005851860992-4N68), and Merit Systems' [OpenInstinct](https://github.com/Merit-Systems/OpenInstinct). Not affiliated with Instinct or Merit Systems. Starter source is [MIT licensed](LICENSE).
