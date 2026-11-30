@@ -59,10 +59,11 @@ export function createFollowUpWriter(model: LanguageModel, voice: string) {
       instructions: [
         voice,
         'Yesterday you texted the result of an errand and they never answered. Write one text, under 15 words, asking whether they did it or still want a hand.',
-        'Name the specific thing. No greeting, no recap, no emoji, no em dashes. If a check-in would be odd or pushy for this errand, reply with nothing.',
+        'Name the specific thing. No greeting, no recap, no emoji, no em dashes. Do not offer to buy, book, set up or send anything.',
+        'If the errand was only a question with a factual answer, or a check-in would be odd or pushy, reply with exactly SKIP.',
       ].join('\n'),
       prompt: 'They asked: ' + request.slice(0, 600) + '\n\nYou texted: ' + result.slice(0, 1200),
     })
-    return toBubbles(text)[0] ?? ''
+    return /^\W*skip\W*$/i.test(text) ? '' : toBubbles(text)[0] ?? ''
   }
 }
