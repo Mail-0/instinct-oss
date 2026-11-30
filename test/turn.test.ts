@@ -120,6 +120,31 @@ test('one inbound text does not receive a paraphrased recap after a reply and so
   expect(state.delivered.map(({ text }) => text)).toEqual(['Take the 5:42.', 'https://example.org/train'])
 })
 
+test('dated trips use the operator source without turning a timetable into a fare quote', async () => {
+  const text = 'Find a train to Boston Friday night. No updates.'
+  const state = fixture({ messages: [{ text, content: `[Message; message_id=train]\n${text}`, messageId: 'train' }] })
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('search_public_web', { query: 'Boston Friday train', reply_to_message_id: 'train' }, 'unscoped')),
+    step(call('reply', { text: 'The 9:05 is $65.', reply_to_message_id: 'train' }, 'unverified-fare')),
+    step(call('reply', { text: 'Tickets for the 9:05 are available.', reply_to_message_id: 'train' }, 'unverified-inventory')),
+    step(call('reply', { text: 'Tickets are available.', reply_to_message_id: 'train' }, 'unverified-seats')),
+    step(call('search_public_web', { query: 'Boston Friday train', reply_to_message_id: 'train', official_domain: 'amtrak.com' }, 'official')),
+    step(call('reply', { text: 'The train leaves at 9:05.', reply_to_message_id: 'train' }, 'extra')),
+    answer,
+  ] })
+  const domains: (string | undefined)[] = []
+  const run = createInstinctTurn(model, new Set([allowed]), instructions, undefined, async (_query, _signal, domain) => {
+    domains.push(domain)
+    return { summary: '9:05 scheduled', urls: ['https://amtrak.com/timetable'] }
+  })
+  await run(state.ctx)
+  expect(domains).toEqual(['amtrak.com'])
+  expect(state.delivered.map(({ text }) => text)).toEqual([
+    "couldn't verify a departure for that trip. check the operator's schedule:", 'https://amtrak.com/timetable',
+  ])
+  expect(state.actions).toBeEmpty()
+})
+
 test('a source-only bubble does not suppress the final answer', async () => {
   const state = fixture({ messages: [{ text: 'Find a train.' }] })
   const model = new MockLanguageModelV4({ doGenerate: [
@@ -237,6 +262,34 @@ test('subsequent turns reuse local context only for the same approved sender', a
   expect(JSON.stringify(model.doGenerateCalls[2]?.prompt)).not.toContain('I prefer an aisle seat.')
 })
 
+test.each([false, true])('downloads only supported signed photos and does not keep the bytes (enabled=%s)', async (photoInput) => {
+  const png = { id: 'valid', filename: 'sample.png', mimeType: 'image/png', size: 3, url: 'https://not-used.example/img' }
+  const state = fixture({ messages: [
+    {
+      text: 'What time does this sign say?', attachments: [
+        { ...png, id: 'oversized', size: 5 * 1024 * 1024 },
+        { ...png, id: 'other-type', mimeType: 'application/pdf' },
+        png,
+      ],
+    },
+    { text: 'screened', screening: { flagged: true }, attachments: [{ ...png, id: 'screened' }] },
+  ] })
+  const downloads: string[] = []
+  state.ctx.client.downloadAttachment = async (id) => {
+    downloads.push(id)
+    return { ok: true, data: { mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) } }
+  }
+  const model = new MockLanguageModelV4({ doGenerate: answer })
+  const run = createInstinctTurn(model, new Set([allowed]), instructions, undefined, undefined, { photoInput })
+  await run(state.ctx)
+  await run(fixture({ messages: [{ text: 'thanks!' }] }).ctx)
+
+  expect(downloads).toEqual(photoInput ? ['valid'] : [])
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain('attachment(s) unavailable')
+  expect(JSON.stringify(model.doGenerateCalls[0]?.prompt).includes('"mediaType":"image/png"')).toBe(photoInput)
+  expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).not.toContain('"mediaType":"image/png"')
+})
+
 test.each([
   { conversationId: '+12025550124' },
   { channel: { channel: 'sms', channelId: 'group-test' } },
@@ -268,7 +321,10 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported'
   const requests: { path: string; body: unknown }[] = []
   const unrelated = { text: 'Unrelated question.', content: '[Message; message_id=fourth]\nUnrelated question.', messageId: 'fourth' }
   const arrival = { sequence: 1, messages: [
-    { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
+    {
+      text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third',
+      ...(replyStatus === 'delivered' ? { attachments: [{ id: 'arrival-photo', filename: 'sample.png', mimeType: 'image/png', size: 3 }] } : {}),
+    },
     { text: 'screened', content: '[Message; message_id=flagged]\nscreened', messageId: 'flagged', screening: { flagged: true } },
     ...(replyStatus === 'partial' ? [unrelated] : []),
   ] }
@@ -278,12 +334,16 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported'
     port: 0,
     async fetch(request) {
       const url = new URL(request.url)
-      if (url.pathname === '/actions' || url.pathname === '/messages') {
+      if (url.pathname === '/actions' || url.pathname === '/messages' || url.pathname.startsWith('/attachments/')) {
         const now = Math.floor(Date.now() / 1000)
         const authenticated = [now, now - 1].some((nowSec) => request.headers.get('Authorization') === `Bearer ${signTurnAuth({
           signingSecret: secret, agentId: 'agent-test', turnId: 'turn-test', nowSec,
         })}`)
         if (!authenticated) return Response.json({ error: 'unauthorized' }, { status: 401 })
+      }
+      if (url.pathname === '/attachments/arrival-photo') {
+        requests.push({ path: url.pathname, body: null })
+        return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } })
       }
       if (url.pathname === '/arrivals') {
         const listed = ++pulls === 2 && url.searchParams.get('after') === '0'
@@ -322,7 +382,7 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported'
     const handler = createInstinctHandler({
       signingSecret: secret,
       waitUntil: (run) => { completed = run },
-      onTurn: createInstinctTurn(model, new Set([allowed]), instructions),
+      onTurn: createInstinctTurn(model, new Set([allowed]), instructions, undefined, undefined, { photoInput: true }),
     })
     const body = JSON.stringify(ctx.turn)
     const stamp = Math.floor(Date.now() / 1000)
@@ -336,6 +396,10 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported'
     expect(completed).toBeDefined()
     await completed
     expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('Actually cap it at $130.')
+    if (replyStatus === 'delivered') {
+      expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('"mediaType":"image/png"')
+      expect(requests.filter(({ path }) => path === '/attachments/arrival-photo')).toHaveLength(1)
+    }
     expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).not.toContain('Not local history.')
     expect(requests.filter(({ path }) => path === '/actions').map(({ body }) => body)).toEqual([
       expect.objectContaining({ action: 'react', messageId: 'first', emoji: '🔍' }),

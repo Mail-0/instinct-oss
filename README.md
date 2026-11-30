@@ -4,10 +4,11 @@ Instinct OSS is an open-source personal assistant you host. It answers in short 
 
 | Text | What it does |
 | --- | --- |
-| “Find a train from New York to Boston this Friday after 5 pm.” | Searches the public web and shares the times, prices, and links it can verify. |
+| “Find a train from New York to Boston this Friday after 5 pm.” | Finds the operator’s schedule or booking page without guessing a departure, fare, or seat. |
 | “Find flowers for Saturday delivery under $70 in Brooklyn.” | Compares options and links you to the seller. You build the cart and pay. |
 | “Remember I like an aisle seat.” | Saves the preference on your server. |
 | “Remind me in 10 minutes to call the dentist.” | Schedules a one-time text from your server when reminders are configured. |
+| “What time does this sign say?” + a photo | Reads the photo when image input is enabled. |
 
 ## Get it running
 
@@ -30,6 +31,8 @@ There is no Keiki-hosted preview or fallback. Keep the Bun process running. Set 
 
 The model and public web search use your model provider account. `OPENAI_MODEL` defaults to `gpt-4.1-mini` on OpenAI. To use another provider, set `OPENAI_BASE_URL` and choose a model that supports Chat Completions with tool calls and cited web search through Responses. The starter does not automate logged-in browsing, checkout, bookings, or third-party messages. Don’t text it credentials, card details, or verification codes.
 
+To enable photo input, set `INSTINCT_ENABLE_PHOTOS=1` and use a vision-capable model. The server downloads at most two JPEG, PNG, or WebP images per turn, up to 4 MiB each, using Keiki's signed turn API. It sends them to the operator's model provider and does not store the image bytes. Other file types are not supported. For location-based errands, text a neighborhood or address; native location sharing and arrival triggers are not supported.
+
 ## Enable one-time reminders
 
 Create a separate live key scoped to this agent with `messaging:write`. Use [List connections](https://onkeiki.com/docs/agent-api#send-through-a-connected-channel) to find your dedicated iMessage connection ID. Set that ID as `KEIKI_LINE_CONNECTION_ID` and the key as `KEIKI_MESSAGING_KEY`, then restart. The local scheduler calls Keiki only to send the due text to an approved contact; no Keiki loops run. Without these settings the model cannot schedule texts.
@@ -46,5 +49,7 @@ bun test
 ```
 
 The tests exercise signed dispatch, native reply and tapback requests, mid-turn arrivals, SQLite state, and reminder sends against local fixtures. With `OPENAI_API_KEY` set, `bun run test:live-model` also runs the real model and public web search through signed dispatch with synthetic texts. It prints the observed bubbles and uses a simulated line, so it does not send texts. Use the setup above to verify actual tapbacks, reply lines, and reminder delivery on your iPhone.
+
+The photo check uses `OPENAI_MODEL` by default; set `INSTINCT_TEST_PHOTO_MODEL` to test another vision model on the same provider. The included sign fixture was read correctly by `google/gemini-2.5-flash` on OpenRouter.
 
 Independent example inspired by [Nizar's Instinct study](https://x.com/nizzyabi/status/2120194267066863738), [Pablo's tapbacks and reply lines](https://www.linkedin.com/posts/nizzyabi_i-built-an-agent-on-onkeiki-called-pablo-activity-7526355005851860992-4N68), and Merit Systems' [OpenInstinct](https://github.com/Merit-Systems/OpenInstinct). Not affiliated with Instinct or Merit Systems. [MIT licensed](LICENSE).

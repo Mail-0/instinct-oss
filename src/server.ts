@@ -15,7 +15,8 @@ if (!senders.length || senders.some((sender) => !/^\+[1-9]\d{1,14}$/.test(sender
   throw new Error('Set KEIKI_ALLOWED_SENDERS to a comma-separated list of approved phone numbers in E.164 format.')
 }
 
-const openai = createOpenAI({ apiKey: openAIKey })
+const baseURL = process.env.OPENAI_BASE_URL?.trim() || undefined
+const openai = createOpenAI({ apiKey: openAIKey, baseURL })
 const allowed = new Set(senders)
 const messagingKey = process.env.KEIKI_MESSAGING_KEY?.trim()
 const line = process.env.KEIKI_LINE_CONNECTION_ID?.trim()
@@ -34,7 +35,8 @@ const handler = createInstinctHandler({
     allowed,
     buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS'),
     state.tools,
-    createPublicSearch(openAIKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined),
+    createPublicSearch(openAIKey, modelId, baseURL),
+    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1' },
   ),
 })
 
