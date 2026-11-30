@@ -67,9 +67,11 @@ export function createState(path: string, sendReminder?: SendReminder) {
             },
           }),
           list_reminders: tool({
-            description: 'List up to 20 pending or failed reminders, soonest first. Increase offset by 20 to read another page.',
-            inputSchema: page,
-            execute: ({ offset = 0 }) => db.query('SELECT id, due, text, failed FROM reminders WHERE sender = ? ORDER BY due, id LIMIT 20 OFFSET ?').all(sender, offset),
+            description: 'List up to 20 pending or failed reminders, soonest first. Use the last result’s due and id as after for the next page.',
+            inputSchema: z.object({ after: z.object({ due: z.number().int(), id: z.string() }).optional() }),
+            execute: ({ after }) => db.query(`
+              SELECT id, due, text, failed FROM reminders WHERE sender = ? AND (due, id) > (?, ?) ORDER BY due, id LIMIT 20
+            `).all(sender, after?.due ?? 0, after?.id ?? ''),
           }),
           cancel_reminders: tool({
             description: 'Cancel the requested reminders by ID. Use list_reminders first to find their IDs.',
