@@ -120,7 +120,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
             const previous = findNote.get(sender, key)?.value
             if (previous === value) return { saved: true }
             db.run('INSERT INTO notes VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, previous = excluded.previous, changed = excluded.changed',
-              [sender, key, value, previous ?? null, previous === undefined ? null : Date.now()])
+              [sender, key, value, previous ?? null, Date.now()])
             return previous === undefined ? { saved: true } : { saved: true, previous }
           },
         }),
@@ -130,17 +130,19 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
           execute: ({ key }) => ({ removed: removeNote(sender, key) }),
         }),
         forget: tool({
-          description: 'Delete what is stored about this contact. chat erases the saved conversation, including this turn. everything also erases notes, reminders and errands. Use only when they ask to forget, delete, or not keep something.',
+          description: 'Delete what is stored about this contact. chat erases the saved conversation, including this turn, and any note saved in the last 30 minutes. everything also erases all notes, reminders and errands. Use only when they ask to forget, delete, or not keep something.',
           inputSchema: z.object({ scope: z.enum(['chat', 'everything']) }),
           execute: ({ scope }) => {
             forgotten.add(sender)
             db.run('DELETE FROM history WHERE sender = ?', [sender])
+            const recent = db.query<{ key: string }, [string, number]>('SELECT key FROM notes WHERE sender = ? AND changed >= ?').all(sender, Date.now() - 30 * 60_000)
+            for (const { key } of recent) removeNote(sender, key)
             if (scope === 'everything') {
               if (working?.sender === sender) working.abort.abort()
               db.run('DELETE FROM follow_ups WHERE errand IN (SELECT id FROM errands WHERE sender = ?)', [sender])
               for (const table of ['errands', 'reminders', 'notes']) db.run('DELETE FROM ' + table + ' WHERE sender = ?', [sender])
             }
-            return { forgotten: scope }
+            return { forgotten: scope, notes_removed: recent.map(({ key }) => key) }
           },
         }),
         ...(sendReminder ? {

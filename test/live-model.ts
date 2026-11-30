@@ -194,6 +194,13 @@ await Promise.all([
     const deleted = await run(['delete my saved seat preference and tell me what you just did'])
     assert.match(messages(deleted, 'm1').at(-1)?.text ?? '', /(?:removed|deleted|forgot|cleared)/i)
   }),
+  scenario('forgets a chat it was told not to keep', async (run) => {
+    await run(['ugh my landlord dario kovacs is ignoring the leak again'])
+    const erased = await run(["don't keep any of that. forget this chat"])
+    assert.match(messages(erased, 'm1').at(-1)?.text ?? '', /(?:forgot|forgotten|erased|deleted|cleared|gone|wiped|removed)/i)
+    const after = await run(["what's my landlord's name?"])
+    assert.doesNotMatch(messages(after, 'm1').map(({ text }) => text).join(' '), /dario|kovacs/i)
+  }),
   scenario('one-time reminder and payment boundary', async (run, reminders) => {
     await run(['remind me in 2 minutes to take the bins out'])
     assert.equal(reminders.length, 1)

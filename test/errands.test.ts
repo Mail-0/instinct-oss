@@ -160,7 +160,7 @@ test('a corrected note keeps its last value, and forget erases the chat and then
     await tools.forget.execute!({ scope: 'chat' }, options)
     state.history.save(sender, [{ role: 'user', content: 'my landlord is being awful' }, { role: 'user', content: 'forget that' }])
     expect(state.history.load(sender)).toEqual([])
-    expect(await tools.list_notes.execute!({}, options)).toHaveLength(1)
+    expect(await tools.list_notes.execute!({}, options)).toEqual([])
     state.history.save(sender, [{ role: 'user', content: 'hi again' }])
     expect(state.history.load(sender)).toHaveLength(1)
 
