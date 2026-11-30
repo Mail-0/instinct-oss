@@ -2,6 +2,7 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { buildPrompt } from './prompt'
+import { createPublicSearch } from './research'
 import { createReminderSender, createState } from './state'
 import { createInstinctHandler, createInstinctTurn } from './turn'
 
@@ -25,14 +26,15 @@ const statePath = process.env.INSTINCT_STATE_PATH?.trim() || 'data/instinct.sqli
 process.umask(0o077)
 mkdirSync(dirname(statePath), { recursive: true })
 const state = createState(statePath, messagingKey && line ? createReminderSender(messagingKey, line, allowed) : undefined)
-const webSearch = openai.tools.webSearch()
+const modelId = process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'
 const handler = createInstinctHandler({
   signingSecret,
   onTurn: createInstinctTurn(
-    openai.responses(process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'),
+    openai.chat(modelId),
     allowed,
     buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS'),
-    (sender) => ({ ...state.tools(sender), web_search: webSearch }),
+    state.tools,
+    createPublicSearch(openAIKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined),
   ),
 })
 
