@@ -1,0 +1,52 @@
+import { createOpenAI } from '@ai-sdk/openai'
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { buildPrompt } from './prompt'
+import { createReminderSender, createState } from './state'
+import { createInstinctHandler, createInstinctTurn } from './turn'
+
+const signingSecret = process.env.KEIKI_SIGNING_SECRET?.trim()
+const openAIKey = process.env.OPENAI_API_KEY?.trim()
+const senders = (process.env.KEIKI_ALLOWED_SENDERS ?? '').split(',').map((sender) => sender.trim()).filter(Boolean)
+if (!signingSecret) throw new Error('Set KEIKI_SIGNING_SECRET to this agent’s Keiki signing secret.')
+if (!openAIKey) throw new Error('Set OPENAI_API_KEY to run the self-hosted model.')
+if (!senders.length || senders.some((sender) => !/^\+[1-9]\d{1,14}$/.test(sender))) {
+  throw new Error('Set KEIKI_ALLOWED_SENDERS to a comma-separated list of approved phone numbers in E.164 format.')
+}
+
+const openai = createOpenAI({ apiKey: openAIKey })
+const allowed = new Set(senders)
+const messagingKey = process.env.KEIKI_MESSAGING_KEY?.trim()
+const line = process.env.KEIKI_LINE_CONNECTION_ID?.trim()
+if (Boolean(messagingKey) !== Boolean(line) || (line && !line.startsWith('line_'))) {
+  throw new Error('For reminders, set both KEIKI_MESSAGING_KEY and KEIKI_LINE_CONNECTION_ID to your iMessage connection.')
+}
+const statePath = process.env.INSTINCT_STATE_PATH?.trim() || 'data/instinct.sqlite'
+process.umask(0o077)
+mkdirSync(dirname(statePath), { recursive: true })
+const state = createState(statePath, messagingKey && line ? createReminderSender(messagingKey, line, allowed) : undefined)
+const webSearch = openai.tools.webSearch()
+const handler = createInstinctHandler({
+  signingSecret,
+  onTurn: createInstinctTurn(
+    openai.responses(process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'),
+    allowed,
+    buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS'),
+    (sender) => ({ ...state.tools(sender), web_search: webSearch }),
+  ),
+})
+
+const server = Bun.serve({
+  port: process.env.PORT ?? 8789,
+  maxRequestBodySize: 2 * 1024 * 1024,
+  routes: {
+    '/healthz': new Response('ok'),
+    '/keiki/turn': { POST: handler },
+  },
+  fetch: () => new Response('Not found', { status: 404 }),
+})
+
+console.log(`Instinct OSS is listening on port ${server.port}`)
+if (messagingKey) setInterval(() => {
+  void state.deliverDue().catch(() => console.error('Could not process pending reminders.'))
+}, 5_000)
