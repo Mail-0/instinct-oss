@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import type { KeikiTurnContext } from '@onkeiki/ai-sdk'
+import { createKeikiHandler, type CreateKeikiHandlerOptions, type KeikiTurnContext } from '@onkeiki/ai-sdk'
+import { createTurnClient, signTurnAuth } from '@onkeiki/channels'
 import { generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 
@@ -11,6 +12,23 @@ type Inbound = KeikiTurnContext['turn']['messages'][number]
 
 function isContactMessage(message: Inbound) {
   return !message.silent && !('notice' in message && message.notice)
+}
+
+export function createInstinctHandler(options: CreateKeikiHandlerOptions & { signingSecret: string }) {
+  return createKeikiHandler({
+    ...options,
+    onTurn(ctx) {
+      const { agentId, turnId, keiki } = ctx.turn
+      const untracked = createTurnClient({
+        turnUrl: keiki.turnUrl,
+        turnToken: () => signTurnAuth({ signingSecret: options.signingSecret, agentId, turnId }),
+      })
+      const action = ctx.client.action
+      // A tapback acknowledges a text; only a reply should count as answering it.
+      ctx.client.action = (input, config) => (input.action === 'react' ? untracked.action : action)(input, config)
+      return options.onTurn(ctx)
+    },
+  })
 }
 
 function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: ModelMessage[]) {

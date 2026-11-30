@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
-import { createKeikiHandler, type KeikiTurnContext } from '@onkeiki/ai-sdk'
+import type { KeikiTurnContext } from '@onkeiki/ai-sdk'
 import { MockLanguageModelV4 } from 'ai/test'
-import { createInstinctTurn } from '../src/turn'
+import { createInstinctHandler, createInstinctTurn } from '../src/turn'
 
 const allowed = '+12025550123'
 const instructions = 'Local test instructions.'
@@ -144,7 +144,7 @@ test.each([
 
 test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', async () => {
   const model = new MockLanguageModelV4()
-  const handler = createKeikiHandler({ signingSecret: 'fixture-secret', onTurn: createInstinctTurn(model, new Set([allowed]), instructions) })
+  const handler = createInstinctHandler({ signingSecret: 'fixture-secret', onTurn: createInstinctTurn(model, new Set([allowed]), instructions) })
   const response = await handler(new Request('https://example.org/keiki/turn', {
     method: 'POST',
     body: JSON.stringify(fixture().ctx.turn),
@@ -153,7 +153,7 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
   expect(model.doGenerateCalls).toHaveLength(0)
 })
 
-test('signed push consumes a mid-turn correction and threads its reply and tapback', async () => {
+test.each([true, false])('signed push consumes a mid-turn correction only after a successful reply (success=%j)', async (replySucceeds) => {
   const requests: { path: string; body: unknown }[] = []
   const arrival = { sequence: 1, messages: [
     { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
@@ -171,6 +171,9 @@ test('signed push consumes a mid-turn correction and threads its reply and tapba
       }
       const body = await request.json().catch(() => null)
       requests.push({ path: url.pathname, body })
+      if (url.pathname === '/messages' && !replySucceeds) {
+        return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
+      }
       return Response.json({ ok: true })
     },
   })
@@ -190,7 +193,7 @@ test('signed push consumes a mid-turn correction and threads its reply and tapba
     ] })
     let completed: Promise<unknown> | undefined
     const secret = 'fixture-secret'
-    const handler = createKeikiHandler({
+    const handler = createInstinctHandler({
       signingSecret: secret,
       waitUntil: (run) => { completed = run },
       onTurn: createInstinctTurn(model, new Set([allowed]), instructions),
@@ -215,7 +218,9 @@ test('signed push consumes a mid-turn correction and threads its reply and tapba
     expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
       expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' }),
     ])
-    expect(requests).toContainEqual({ path: '/complete', body: { status: 'completed', consumedArrivals: [1] } })
+    expect(requests).toContainEqual({ path: '/complete', body: replySucceeds
+      ? { status: 'completed', consumedArrivals: [1] }
+      : { status: 'failed', error: 'message_delivery_failed:recipient_reply_required' } })
     expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
   } finally {
     await transport.stop(true)

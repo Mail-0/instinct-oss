@@ -1,10 +1,9 @@
 import { createOpenAI } from '@ai-sdk/openai'
-import { createKeikiHandler } from '@onkeiki/ai-sdk'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { buildPrompt } from './prompt'
 import { createReminderSender, createState } from './state'
-import { createInstinctTurn } from './turn'
+import { createInstinctHandler, createInstinctTurn } from './turn'
 
 const signingSecret = process.env.KEIKI_SIGNING_SECRET?.trim()
 const openAIKey = process.env.OPENAI_API_KEY?.trim()
@@ -27,7 +26,7 @@ process.umask(0o077)
 mkdirSync(dirname(statePath), { recursive: true })
 const state = createState(statePath, messagingKey && line ? createReminderSender(messagingKey, line, allowed) : undefined)
 const webSearch = openai.tools.webSearch()
-const handler = createKeikiHandler({
+const handler = createInstinctHandler({
   signingSecret,
   onTurn: createInstinctTurn(
     openai.responses(process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'),
