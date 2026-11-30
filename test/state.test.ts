@@ -69,15 +69,21 @@ test('saved notes and reminders have more pages and the next due reminder can be
     expect(await tools.list_notes.execute!({ offset: 50 }, options)).toEqual([{ key: 'note-50', value: 'open' }])
 
     const start = Date.now() + 60_000
+    const boundaryDue = start + 19_000
+    const boundaryIds: string[] = []
     for (let i = 0; i <= 20; i++) {
-      await tools.schedule_reminder!.execute!({ at: new Date(start + i * 1000).toISOString(), text: `Errand ${i}` }, options)
+      const due = Math.min(start + i * 1000, boundaryDue)
+      const { id } = await tools.schedule_reminder!.execute!({ at: new Date(due).toISOString(), text: `Errand ${i}` }, options) as { id: string }
+      if (due === boundaryDue) boundaryIds.push(id)
     }
+    const [firstId, nextId] = boundaryIds.sort()
     const first = await tools.list_reminders!.execute!({}, options) as { id: string; due: number }[]
     expect(first).toHaveLength(20)
     expect(first[0]?.due).toBe(start)
     const last = first[19]!
+    expect(last).toMatchObject({ id: firstId, due: boundaryDue })
     const next = { after: { due: last.due, id: last.id } }
-    const lastPage = [expect.objectContaining({ due: start + 20_000 })]
+    const lastPage = [expect.objectContaining({ id: nextId, due: boundaryDue })]
     expect(await tools.list_reminders!.execute!(next, options)).toEqual(lastPage)
     const otherTools = state.tools(other)
     const { id: foreignId } = await otherTools.schedule_reminder!.execute!({ at: new Date(start).toISOString(), text: 'Other reminder' }, options) as { id: string }
