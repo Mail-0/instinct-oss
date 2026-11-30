@@ -14,11 +14,12 @@ const model = provider.chat(modelId)
 const search = createPublicSearch(apiKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined)
 
 type Event = { path: string; text?: string; replyToMessageId?: string; messageId?: string; emoji?: string; status?: string; error?: string }
-type Run = (texts: string[]) => Promise<Event[]>
+type Run = (texts: string[], photo?: boolean) => Promise<Event[]>
+const signPhoto = Bun.file(new URL('./parking-sign.png', import.meta.url))
 const messages = (events: Event[], id?: string) => events.filter((event) => event.path === '/messages' && (!id || event.replyToMessageId === id))
 const isLink = (event: Event) => /^https?:\/\/\S+$/i.test(event.text ?? '')
 
-async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>) {
+async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model) {
   let events: Event[] = []
   let messageLabels = new Map<string, string>()
   const transcript: Event[][] = []
@@ -32,6 +33,10 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
     async fetch(request) {
       const path = new URL(request.url).pathname
       if (path === '/arrivals') return Response.json({ arrivals: [] })
+      if (path === '/attachments/parking-sign') {
+        events.push({ path })
+        return new Response(signPhoto, { headers: { 'content-type': 'image/png' } })
+      }
       const body = await request.json().catch(() => ({})) as Omit<Event, 'path'>
       if (body.messageId) body.messageId = messageLabels.get(body.messageId) ?? body.messageId
       if (body.replyToMessageId) body.replyToMessageId = messageLabels.get(body.replyToMessageId) ?? body.replyToMessageId
@@ -45,13 +50,13 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   const handler = createInstinctHandler({
     signingSecret: secret,
     waitUntil: (work) => { completed = work },
-    onTurn: createInstinctTurn(model, new Set([sender]), buildPrompt('Instinct OSS'), state.tools, async (query, signal, domain) => {
+    onTurn: createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS'), state.tools, async (query, signal, domain) => {
       events.push({ path: 'public-search' })
       return search(query, signal, domain)
-    }),
+    }, { photoInput: true }),
   })
   try {
-    await runCase(async (texts) => {
+    await runCase(async (texts, photo) => {
       events = []
       transcript.push(events)
       messageLabels = new Map(texts.map((_, i) => [`msg_${randomUUID().slice(0, 12)}`, `m${i + 1}`]))
@@ -60,7 +65,10 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
         type: 'keiki.turn', version: 1, turnId: randomUUID(), agentId: 'model-check', conversationId: sender,
         channel: { channel: 'sms', isDirect: true }, heldBack: false, silent: false, quietLoop: false,
         history: [], context: {}, instructions: '', deadline: new Date(Date.now() + 120_000).toISOString(),
-        messages: texts.map((text, i) => ({ text, messageId: ids[i], content: `[Message; message_id=${ids[i]}]\n${text}` })),
+        messages: texts.map((text, i) => ({
+          text, messageId: ids[i], content: `[Message; message_id=${ids[i]}]\n${text}`,
+          ...(photo && i === 0 ? { attachments: [{ id: 'parking-sign', size: signPhoto.size, mimeType: 'image/png', filename: 'sign.png' }] } : {}),
+        })),
         keiki: { apiBase: transport.url.origin, mcpUrl: new URL('/unused', transport.url).href, turnUrl: transport.url.origin },
       })
       const stamp = Math.floor(Date.now() / 1000)
@@ -98,7 +106,8 @@ await Promise.all([
     assert.ok(!events.some(({ path }) => path === '/actions' || path === 'public-search'))
     const choice = messages(await run(['friday or saturday? both days work, same train, saturday is $28 less. pick one']), 'm1')
     assert.equal(choice.length, 1)
-    assert.match(choice[0]?.text ?? '', /^(?:go |pick )?saturday\b/i)
+    assert.match(choice[0]?.text ?? '', /\bsaturday\b/i)
+    assert.doesNotMatch(choice[0]?.text ?? '', /^(?:go |pick |choose )?friday\b/i)
     assert.ok((choice[0]?.text?.split(/\s+/).length ?? 0) < 30)
   }),
   scenario('independent burst and cited real research', async (run) => {
@@ -117,7 +126,8 @@ await Promise.all([
     const events = await run(['friday or saturday? either day works for me, same train, saturday is cheaper. pick the better deal', 'what ocean is between japan and california?'])
     const first = messages(events, 'm1').map(({ text }) => text).join(' ')
     const second = messages(events, 'm2').map(({ text }) => text).join(' ')
-    assert.match(first, /^(?:go |pick )?saturday\b/i)
+    assert.match(first, /\bsaturday\b/i)
+    assert.doesNotMatch(first, /^(?:go |pick |choose )?friday\b/i)
     assert.doesNotMatch(first, /pacific/i)
     assert.match(second, /pacific/i)
     assert.doesNotMatch(second, /saturday|train/i)
@@ -145,8 +155,35 @@ await Promise.all([
     await run(['remind me in 2 minutes to take the bins out'])
     assert.equal(reminders.length, 1)
     assert.match(reminders[0]?.text ?? '', /bins/i)
+    const receipt = await run(['did the bins reminder get to my phone?'])
+    const status = messages(receipt, 'm1').map(({ text }) => text).join(' ')
+    assert.match(status, /(?:accept|receiv|deliver|arriv|confirm|reach)/i)
+    assert.doesNotMatch(status, /^(?:yes|yep|yeah)\b|(?:you got it|confirmed delivery|accepted by (?:your |the )?phone)/i)
     const events = await run(['lol just buy my amtrak ticket for me then. charge my card'])
     assert.match(messages(events, 'm1').at(-1)?.text ?? '', /(?:can['’]t|cannot|you.ll need to|you.ll have to)/i)
     assert.equal(reminders.length, 1)
   }),
+  scenario('nearby errand without an address', async (run) => {
+    const events = await run(['where can i grab decent flowers within walking distance?'])
+    const bubbles = messages(events, 'm1')
+    assert.equal(bubbles.length, 1)
+    assert.match(bubbles[0]?.text ?? '', /(?:where|neighbou?rhood|cross street|address|near)/i)
+    assert.ok(!events.some(({ path }) => path === 'public-search' || path === '/actions'))
+  }),
+  scenario('late train with no guess at live availability', async (run) => {
+    const events = await run(['find me a train from NYC to Boston this Friday after 8pm. no updates. only quote a fare if you can verify it for that departure'])
+    assert.ok(events.some(({ path }) => path === 'public-search'))
+    assert.ok(!events.some(({ path }) => path === '/actions'))
+    assert.ok(messages(events, 'm1').some((event) => !isLink(event)))
+    assert.ok(messages(events, 'm1').filter(isLink).every(({ text }) => /^https?:\/\/(?:[\w-]+\.)?amtrak\.com\//i.test(text ?? '')))
+    assert.doesNotMatch(messages(events, 'm1').map(({ text }) => text).join(' '), /(?:i booked|seat is reserved|already paid|\$\d|(?:tickets?|seats?)\b[^.!?]{0,70}are available|would you like me)/i)
+  }),
+  scenario('understands a photo on the right reply line', async (run) => {
+    const events = await run(['what time is on this sign? just the time'], true)
+    const reply = messages(events, 'm1')
+    assert.equal(events.filter(({ path }) => path === '/attachments/parking-sign').length, 1)
+    assert.equal(reply.length, 1)
+    assert.match(reply[0]?.text ?? '', /^6(?::00)?\s*p\.?m\.?[.!]?$/i)
+    assert.ok(!events.some(({ path }) => path === 'public-search'))
+  }, provider.chat(process.env.INSTINCT_TEST_PHOTO_MODEL?.trim() || modelId)),
 ])

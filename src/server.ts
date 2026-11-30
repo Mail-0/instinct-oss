@@ -35,6 +35,7 @@ const handler = createInstinctHandler({
     buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS'),
     state.tools,
     createPublicSearch(openAIKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined),
+    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1' },
   ),
 })
 
