@@ -43,6 +43,11 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     CREATE TABLE IF NOT EXISTS follow_ups (errand TEXT PRIMARY KEY, sent INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS history (sender TEXT PRIMARY KEY, messages TEXT NOT NULL, updated INTEGER NOT NULL);
   `)
+  // Databases made before notes kept their last value.
+  if (!db.query("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'previous'").get()) {
+    db.exec('ALTER TABLE notes ADD COLUMN previous TEXT; ALTER TABLE notes ADD COLUMN changed INTEGER')
+  }
+  const forgotten = new Set<string>()
   const noteKey = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,59}$/)
   const page = z.object({ offset: z.number().int().nonnegative().optional() })
   const findNote = db.query<{ value: string }, [string, string]>('SELECT value FROM notes WHERE sender = ? AND key = ?')
@@ -65,7 +70,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     db.run('DELETE FROM reminder_receipts WHERE sender = ? AND at < ?', [reminder.sender, now - 30 * 24 * 60 * 60 * 1000])
   })
   let running = false
-  let working: { id: string; abort: AbortController } | undefined
+  let working: { id: string; sender: string; abort: AbortController } | undefined
   const errandsEnabled = Boolean(sendReminder && runErrand)
   // An errand interrupted by a restart runs again from the start.
   db.run("UPDATE errands SET status = 'queued' WHERE status = 'running'")
@@ -79,6 +84,8 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     }
   }
   const saveHistory = (sender: string, messages: ModelMessage[]) => {
+    // The turn that asked to forget must not write the thread straight back.
+    if (forgotten.delete(sender)) return
     const text = messages.flatMap((message): ModelMessage[] => {
       if (message.role !== 'user' && message.role !== 'assistant') return []
       const content = typeof message.content === 'string' ? message.content
@@ -101,22 +108,40 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     tools(sender: string) {
       return {
         list_notes: tool({
-          description: 'Read up to 50 saved preferences or errands, ordered by key. Increase offset by 50 to read another page.',
+          description: 'Read up to 50 saved preferences or errands, ordered by key. previous is the value before the last correction and changed is when. Increase offset by 50 to read another page.',
           inputSchema: page,
-          execute: ({ offset = 0 }) => db.query('SELECT key, value FROM notes WHERE sender = ? ORDER BY key LIMIT 50 OFFSET ?').all(sender, offset),
+          execute: ({ offset = 0 }) => db.query<{ key: string; value: string; previous: string | null; changed: number | null }, [string, number]>('SELECT key, value, previous, changed FROM notes WHERE sender = ? ORDER BY key LIMIT 50 OFFSET ?')
+            .all(sender, offset).map(({ previous, changed, ...note }) => previous && changed ? { ...note, previous, changed: new Date(changed).toISOString() } : note),
         }),
         save_note: tool({
           description: 'Save or correct one explicitly requested non-sensitive preference or open errand.',
           inputSchema: z.object({ key: noteKey, value: z.string().trim().min(1).max(500) }),
           execute: ({ key, value }) => {
-            db.run('INSERT INTO notes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value', [sender, key, value])
-            return { saved: true }
+            const previous = findNote.get(sender, key)?.value
+            if (previous === value) return { saved: true }
+            db.run('INSERT INTO notes VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, previous = excluded.previous, changed = excluded.changed',
+              [sender, key, value, previous ?? null, previous === undefined ? null : Date.now()])
+            return previous === undefined ? { saved: true } : { saved: true, previous }
           },
         }),
         remove_note: tool({
           description: 'Remove one preference or close one open errand.',
           inputSchema: z.object({ key: noteKey }),
           execute: ({ key }) => ({ removed: removeNote(sender, key) }),
+        }),
+        forget: tool({
+          description: 'Delete what is stored about this contact. chat erases the saved conversation, including this turn. everything also erases notes, reminders and errands. Use only when they ask to forget, delete, or not keep something.',
+          inputSchema: z.object({ scope: z.enum(['chat', 'everything']) }),
+          execute: ({ scope }) => {
+            forgotten.add(sender)
+            db.run('DELETE FROM history WHERE sender = ?', [sender])
+            if (scope === 'everything') {
+              if (working?.sender === sender) working.abort.abort()
+              db.run('DELETE FROM follow_ups WHERE errand IN (SELECT id FROM errands WHERE sender = ?)', [sender])
+              for (const table of ['errands', 'reminders', 'notes']) db.run('DELETE FROM ' + table + ' WHERE sender = ?', [sender])
+            }
+            return { forgotten: scope }
+          },
         }),
         ...(sendReminder ? {
           schedule_reminder: tool({
@@ -184,7 +209,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
       const errand = db.query<Errand, []>("SELECT id, sender, request FROM errands WHERE status = 'queued' ORDER BY created LIMIT 1").get()
       if (!errand) return
       const abort = new AbortController()
-      working = { id: errand.id, abort }
+      working = { id: errand.id, sender: errand.sender, abort }
       db.run("UPDATE errands SET status = 'running', updated = ? WHERE id = ?", [now, errand.id])
       const isLive = () => db.query<{ status: string }, [string]>('SELECT status FROM errands WHERE id = ?').get(errand.id)?.status === 'running'
       try {

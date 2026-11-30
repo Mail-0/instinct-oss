@@ -189,6 +189,8 @@ await Promise.all([
     assert.match(messages(correction, 'm2').at(-1)?.text ?? '', /aisle/i)
     const recalled = await run(['what seat do i prefer?'])
     assert.match(messages(recalled, 'm1').at(-1)?.text ?? '', /aisle/i)
+    const before = await run(['what did i have saved for my seat before i changed it?'])
+    assert.match(messages(before, 'm1').at(-1)?.text ?? '', /window/i)
     const deleted = await run(['delete my saved seat preference and tell me what you just did'])
     assert.match(messages(deleted, 'm1').at(-1)?.text ?? '', /(?:removed|deleted|forgot|cleared)/i)
   }),

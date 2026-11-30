@@ -146,3 +146,30 @@ test('checks in once on an unanswered errand, in daytime only, and never after t
     state.close()
   }
 })
+
+test('a corrected note keeps its last value, and forget erases the chat and then everything', async () => {
+  const state = createState(':memory:', async () => ({ status: 'accepted' }), async () => ['done'])
+  try {
+    const tools = state.tools(sender)
+    await tools.save_note.execute!({ key: 'seat', value: 'window' }, options)
+    expect(await tools.save_note.execute!({ key: 'seat', value: 'aisle' }, options)).toEqual({ saved: true, previous: 'window' })
+    expect(await tools.list_notes.execute!({}, options)).toMatchObject([{ key: 'seat', value: 'aisle', previous: 'window' }])
+
+    state.history.save(sender, [{ role: 'user', content: 'my landlord is being awful' }])
+    state.history.save('+12025550199', [{ role: 'user', content: 'someone else' }])
+    await tools.forget.execute!({ scope: 'chat' }, options)
+    state.history.save(sender, [{ role: 'user', content: 'my landlord is being awful' }, { role: 'user', content: 'forget that' }])
+    expect(state.history.load(sender)).toEqual([])
+    expect(await tools.list_notes.execute!({}, options)).toHaveLength(1)
+    state.history.save(sender, [{ role: 'user', content: 'hi again' }])
+    expect(state.history.load(sender)).toHaveLength(1)
+
+    state.errands!.start(sender, 'compare three florists')
+    await tools.forget.execute!({ scope: 'everything' }, options)
+    expect(await tools.list_notes.execute!({}, options)).toEqual([])
+    expect(await tools.list_errands!.execute!({}, options)).toEqual([])
+    expect(state.history.load('+12025550199')).toHaveLength(1)
+  } finally {
+    state.close()
+  }
+})
