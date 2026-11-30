@@ -105,6 +105,7 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
   const quickAnswered = new Set<string>()
   const sources = new Map<string | undefined, string[]>()
   const findings = new Map<string | undefined, string>()
+  const officialSearches = new Set<string | undefined>()
   const unverified = new Set<string | undefined>()
   const linked = new Set<string | undefined>()
   let incoming = 0
@@ -221,6 +222,7 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
           unverified.delete(target)
           sources.set(target, [...new Set([...(sources.get(target) ?? []), ...result.urls])])
           findings.set(target, result.summary)
+          if (official_domain) officialSearches.add(target)
           if (link_only && official_domain && /\b(?:link|url)\b/i.test(inbound ?? '') && !noLinks(target)) {
             if ((await send('found the official page.', target)).sent) return { ...result, already_answered: true }
           }
@@ -296,6 +298,11 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
         if (pending.has(target)) await send("couldn't verify that just now.", target)
       }
       for (const [target, [url]] of sources) {
+        const inbound = target ? targets.get(target)?.text : ''
+        if (pending.has(target) && url) {
+          const searchedForLink = officialSearches.has(target) && /\b(?:link|url|page)\b/i.test(inbound ?? '') && !noLinks(target)
+          await send(searchedForLink ? 'found the official page.' : "couldn't verify the answer from the sources I found.", target)
+        }
         if (url && !pending.has(target) && !linked.has(target) && !noLinks(target)) await send(url, target)
       }
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
