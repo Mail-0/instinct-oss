@@ -9,12 +9,16 @@ function key(kind: string, ...parts: string[]) {
 }
 
 type Inbound = KeikiTurnContext['turn']['messages'][number]
+type InstinctTurnContext = KeikiTurnContext & { sendAcknowledgment?: KeikiTurnContext['client']['message'] }
 
 function isContactMessage(message: Inbound) {
   return !message.silent && !('notice' in message && message.notice)
 }
 
-export function createInstinctHandler(options: CreateKeikiHandlerOptions & { signingSecret: string }) {
+export function createInstinctHandler(options: Omit<CreateKeikiHandlerOptions, 'onTurn'> & {
+  signingSecret: string
+  onTurn: (ctx: InstinctTurnContext) => ReturnType<CreateKeikiHandlerOptions['onTurn']>
+}) {
   return createKeikiHandler({
     ...options,
     onTurn(ctx) {
@@ -24,23 +28,36 @@ export function createInstinctHandler(options: CreateKeikiHandlerOptions & { sig
         turnToken: () => signTurnAuth({ signingSecret: options.signingSecret, agentId, turnId }),
       })
       const action = ctx.client.action
-      // A tapback acknowledges a text; only a reply should count as answering it.
+      // Neither a tapback nor a progress bubble answers a mid-turn arrival.
       ctx.client.action = (input, config) => (input.action === 'react' ? untracked.action : action)(input, config)
-      return options.onTurn(ctx)
+      return options.onTurn({ ...ctx, sendAcknowledgment: untracked.message })
     },
   })
 }
 
-function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: ModelMessage[]) {
+function replyText(text: string) {
+  return text.replace(/https?:\/\/[^\s<>]+|[ \t]*—(?:[ \t]*—)*[ \t]*/gi, (match, offset: number) => {
+    if (/^https?:/i.test(match)) return match
+    const before = text.charAt(offset - 1)
+    const after = text.charAt(offset + match.length)
+    if (!before || !after || /[\r\n]/.test(before + after)) return ''
+    if (match === '—' && /\d\d/.test(before + after)) return '-'
+    return /[.!?,:;]/.test(before) ? ' ' : ', '
+  }).trim()
+}
+
+function deliveryTools({ client, abortSignal, sendAcknowledgment = client.message }: InstinctTurnContext, transcript: ModelMessage[]) {
   const targets = new Set<string>()
   const reacted = new Set<string>()
+  const acknowledged = new Set<string>()
   const sent = new Set<string>()
   let incoming = 0
   let failed: string | undefined
   const canSend = () => !abortSignal.aborted && !failed
+  const soleTarget = () => incoming === 1 ? targets.values().next().value : undefined
 
-  async function send(text: string, target?: string) {
-    if (!canSend()) return { sent: false }
+  async function send(text: string, target = soleTarget()) {
+    if (!canSend() || !text) return { sent: false }
     const result = await client.message(text, {
       idempotencyKey: key('reply', target ?? '', text),
       replyToMessageId: target,
@@ -66,6 +83,18 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
       }
     },
     tools: {
+      acknowledge: tool({
+        description: 'Send one short progress text to the current inbound message before substantial work. Does not replace the answer.',
+        inputSchema: z.object({ text: z.string().trim().min(1).max(80), reply_to_message_id: z.string() }),
+        execute: async ({ text, reply_to_message_id: target }) => {
+          const message = replyText(text)
+          if (!canSend() || !message || !targets.has(target) || acknowledged.has(target)) return { sent: false }
+          acknowledged.add(target)
+          const result = await sendAcknowledgment(message, { idempotencyKey: key('acknowledgment', target), replyToMessageId: target })
+          if (!result.ok && result.code === 'recipient_reply_required') failed = result.code
+          return { sent: result.ok }
+        },
+      }),
       reply: tool({
         description: 'Send one text bubble. Thread it to the current inbound message it answers, if given.',
         inputSchema: z.object({
@@ -74,7 +103,7 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
         }),
         execute: ({ text, reply_to_message_id: target }) => {
           if (target && !targets.has(target)) return { sent: false, reason: 'Not a current inbound message. Omit the target to reply normally.' }
-          return send(text, target)
+          return send(replyText(text), target)
         },
       }),
       react_to_message: tool({
@@ -96,6 +125,7 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
       }),
     },
     async finish(text: string) {
+      text = replyText(text)
       const answered = [...sent].some((bubble) => !/^https?:\/\/\S+$/i.test(bubble))
       if (text && (!answered || incoming > 1) && !sent.has(text)) await send(text)
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
@@ -110,7 +140,7 @@ export function createInstinctTurn(
   localTools: (sender: string) => ToolSet = () => ({}),
 ) {
   const history = new Map<string, { messages: ModelMessage[]; updated: number }>()
-  return async (ctx: KeikiTurnContext) => {
+  return async (ctx: InstinctTurnContext) => {
     const { turn, abortSignal, client } = ctx
     if (turn.heldBack || turn.silent || turn.quietLoop || turn.channel.channel !== 'sms' || turn.channel.channelId
       || turn.channel.isDirect === false || !allowedSenders.has(turn.conversationId)) return
