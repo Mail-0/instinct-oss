@@ -204,7 +204,7 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
   expect(model.doGenerateCalls).toHaveLength(0)
 })
 
-test.each([true, false])('signed push does not consume a correction after only progress (reply succeeds=%j)', async (replySucceeds) => {
+test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves corrections without a delivered reply (%s)', async (replyStatus) => {
   const secret = 'fixture-secret'
   const requests: { path: string; body: unknown }[] = []
   const arrival = { sequence: 1, messages: [
@@ -230,7 +230,7 @@ test.each([true, false])('signed push does not consume a correction after only p
       }
       const body = await request.json().catch(() => null)
       requests.push({ path: url.pathname, body })
-      if (url.pathname === '/messages' && !replySucceeds && body?.text !== 'ok - checking') {
+      if (url.pathname === '/messages' && replyStatus === 'rejected' && body?.text !== 'ok - checking') {
         return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
       }
       return Response.json({ ok: true })
@@ -248,8 +248,10 @@ test.each([true, false])('signed push does not consume a correction after only p
         call('acknowledge', { text: 'ok — checking', reply_to_message_id: 'third' }, 'ack-correction'),
         call('reply', { text: 'Should not be sent.', reply_to_message_id: 'flagged' }, 'flagged'),
       ),
-      step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
-      { ...answer, content: [{ type: 'text', text: 'Using $130.' }] },
+      ...(replyStatus === 'missing' ? [{ ...answer, content: [] }] : [
+        step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
+        { ...answer, content: [{ type: 'text' as const, text: 'Using $130.' }] },
+      ]),
     ] })
     let completed: Promise<unknown> | undefined
     const handler = createInstinctHandler({
@@ -276,11 +278,11 @@ test.each([true, false])('signed push does not consume a correction after only p
     ])
     expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
       expect.objectContaining({ text: 'ok - checking', replyToMessageId: 'third' }),
-      expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' }),
+      ...(replyStatus === 'missing' ? [] : [expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' })]),
     ])
-    expect(requests).toContainEqual({ path: '/complete', body: replySucceeds
+    expect(requests).toContainEqual({ path: '/complete', body: replyStatus === 'delivered'
       ? { status: 'completed', consumedArrivals: [1] }
-      : { status: 'failed', error: 'message_delivery_failed:recipient_reply_required' } })
+      : { status: 'failed', error: replyStatus === 'missing' ? 'progress_without_reply' : 'message_delivery_failed:recipient_reply_required' } })
     expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
   } finally {
     await transport.stop(true)

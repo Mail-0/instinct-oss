@@ -52,6 +52,7 @@ function deliveryTools({ client, abortSignal, sendAcknowledgment = client.messag
   const acknowledged = new Set<string>()
   const sent = new Set<string>()
   let incoming = 0
+  let progressSent = false
   let failed: string | undefined
   const canSend = () => !abortSignal.aborted && !failed
   const soleTarget = () => incoming === 1 ? targets.values().next().value : undefined
@@ -91,6 +92,7 @@ function deliveryTools({ client, abortSignal, sendAcknowledgment = client.messag
           if (!canSend() || !message || !targets.has(target) || acknowledged.has(target)) return { sent: false }
           acknowledged.add(target)
           const result = await sendAcknowledgment(message, { idempotencyKey: key('acknowledgment', target), replyToMessageId: target })
+          if (result.ok) progressSent = true
           if (!result.ok && result.code === 'recipient_reply_required') failed = result.code
           return { sent: result.ok }
         },
@@ -129,6 +131,7 @@ function deliveryTools({ client, abortSignal, sendAcknowledgment = client.messag
       const answered = [...sent].some((bubble) => !/^https?:\/\/\S+$/i.test(bubble))
       if (text && (!answered || incoming > 1) && !sent.has(text)) await send(text)
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
+      if (progressSent && sent.size === 0) throw new Error('progress_without_reply')
     },
   }
 }
