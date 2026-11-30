@@ -41,8 +41,8 @@ function replyText(text: string) {
     const before = text.charAt(offset - 1)
     const after = text.charAt(offset + match.length)
     if (!before || !after || /[\r\n]/.test(before + after)) return ''
-    if (match === '—' && /\d\d/.test(before + after)) return '-'
-    return /[.!?,:;]/.test(before) ? ' ' : ', '
+    if (match === '—' && /\d[\d\p{Sc}]/u.test(before + after)) return '-'
+    return /[.!?,:;]/.test(before) ? ' ' : ' - '
   }).trim()
 }
 

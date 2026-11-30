@@ -137,11 +137,11 @@ test('progress, reply, and final text drop prose em dashes without changing sour
     step(call('acknowledge', { text: 'still checking', reply_to_message_id: 'first' }, 'again')),
     step(call('reply', { text: 'Take the 5:42 — it runs 5—7 days a week.', reply_to_message_id: 'first' }, 'train')),
     step(call('reply', { text: url, reply_to_message_id: 'first' }, 'source')),
-    { ...answer, content: [{ type: 'text', text: 'It’s 40.8 — exactly.' }] },
+    { ...answer, content: [{ type: 'text', text: 'Monday—Friday costs $50—$80.' }] },
   ] })
   await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
   expect(state.delivered.map(({ text }) => text)).toEqual([
-    'ok, checking trains', 'Take the 5:42, it runs 5-7 days a week.', url, 'It’s 40.8, exactly.',
+    'ok - checking trains', 'Take the 5:42 - it runs 5-7 days a week.', url, 'Monday - Friday costs $50-$80.',
   ])
 })
 
@@ -230,7 +230,7 @@ test.each([true, false])('signed push does not consume a correction after only p
       }
       const body = await request.json().catch(() => null)
       requests.push({ path: url.pathname, body })
-      if (url.pathname === '/messages' && !replySucceeds && body?.text !== 'ok, checking') {
+      if (url.pathname === '/messages' && !replySucceeds && body?.text !== 'ok - checking') {
         return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
       }
       return Response.json({ ok: true })
@@ -275,7 +275,7 @@ test.each([true, false])('signed push does not consume a correction after only p
       expect.objectContaining({ action: 'react', messageId: 'third', emoji: '👀' }),
     ])
     expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
-      expect.objectContaining({ text: 'ok, checking', replyToMessageId: 'third' }),
+      expect.objectContaining({ text: 'ok - checking', replyToMessageId: 'third' }),
       expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' }),
     ])
     expect(requests).toContainEqual({ path: '/complete', body: replySucceeds
