@@ -20,6 +20,10 @@ export function createState(path: string, sendReminder?: SendReminder) {
   `)
   const noteKey = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,59}$/)
   const findNote = db.query<{ value: string }, [string, string]>('SELECT value FROM notes WHERE sender = ? AND key = ?')
+  const removeNote = db.transaction((sender: string, key: string) => {
+    db.run('DELETE FROM reminders WHERE sender = ? AND note = ?', [sender, key])
+    return db.run('DELETE FROM notes WHERE sender = ? AND key = ?', [sender, key]).changes > 0
+  })
   let running = false
 
   return {
@@ -41,7 +45,7 @@ export function createState(path: string, sendReminder?: SendReminder) {
         remove_note: tool({
           description: 'Remove one preference or close one open errand.',
           inputSchema: z.object({ key: noteKey }),
-          execute: ({ key }) => ({ removed: db.run('DELETE FROM notes WHERE sender = ? AND key = ?', [sender, key]).changes > 0 }),
+          execute: ({ key }) => ({ removed: removeNote(sender, key) }),
         }),
         ...(sendReminder ? {
           schedule_reminder: tool({

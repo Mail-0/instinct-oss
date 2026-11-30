@@ -47,6 +47,7 @@ test('local reminders are sent once and closed errands are skipped', async () =>
     await tools.schedule_reminder!.execute!(reminder, options)
     await tools.schedule_reminder!.execute!({ at, text: 'Check train.', only_if_note_exists: 'train' }, options)
     await tools.remove_note.execute!({ key: 'train' }, options)
+    await tools.save_note.execute!({ key: 'train', value: 'a new trip' }, options)
     await state.deliverDue(due - 1)
     expect(sent).toEqual([])
     for (let i = 0; i < 3; i++) await state.deliverDue(due)
