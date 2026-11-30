@@ -134,7 +134,7 @@ export function createInstinctTurn(
         instructions: `${instructions}\nCurrent UTC time: ${new Date().toISOString()}.`,
         messages: [...transcript],
         tools: { ...localTools(turn.conversationId), ...delivery.tools },
-        providerOptions: { openai: { store: false } },
+        providerOptions: { openai: { store: false, parallelToolCalls: false } },
         stopWhen: isStepCount(14),
         async prepareStep(options) {
           const prepared = await ctx.prepareStep(options)

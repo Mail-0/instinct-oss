@@ -91,6 +91,7 @@ test('uses one native tapback and anchors separate answer and source bubbles', a
   ])
   expect(new Set(state.delivered.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3)
   expect(model.doGenerateCalls[0]?.tools).not.toContainEqual(expect.objectContaining({ name: 'wallet_purchase' }))
+  expect(model.doGenerateCalls[0]?.providerOptions).toEqual({ openai: { store: false, parallelToolCalls: false } })
 })
 
 test('an untrusted target is rejected and a distinct final answer is delivered', async () => {
