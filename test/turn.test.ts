@@ -125,10 +125,11 @@ test('dated trips use the operator source without turning a timetable into a far
   const state = fixture({ messages: [{ text, content: `[Message; message_id=train]\n${text}`, messageId: 'train' }] })
   const model = new MockLanguageModelV4({ doGenerate: [
     step(call('search_public_web', { query: 'Boston Friday train', reply_to_message_id: 'train' }, 'unscoped')),
-    step(call('search_public_web', { query: 'Boston Friday train', reply_to_message_id: 'train', official_domain: 'amtrak.com' }, 'official')),
     step(call('reply', { text: 'The 9:05 is $65.', reply_to_message_id: 'train' }, 'unverified-fare')),
     step(call('reply', { text: 'Tickets for the 9:05 are available.', reply_to_message_id: 'train' }, 'unverified-inventory')),
-    step(call('reply', { text: "9:05 is on the timetable. I couldn't check the fare. Would you like me to keep checking?", reply_to_message_id: 'train' }, 'confirmed')),
+    step(call('reply', { text: 'Tickets are available.', reply_to_message_id: 'train' }, 'unverified-seats')),
+    step(call('search_public_web', { query: 'Boston Friday train', reply_to_message_id: 'train', official_domain: 'amtrak.com' }, 'official')),
+    step(call('reply', { text: 'The train leaves at 9:05.', reply_to_message_id: 'train' }, 'extra')),
     answer,
   ] })
   const domains: (string | undefined)[] = []
@@ -139,7 +140,7 @@ test('dated trips use the operator source without turning a timetable into a far
   await run(state.ctx)
   expect(domains).toEqual(['amtrak.com'])
   expect(state.delivered.map(({ text }) => text)).toEqual([
-    "9:05 is on the timetable. I couldn't check the fare.", 'https://amtrak.com/timetable',
+    "couldn't verify a departure for that trip. check the operator's schedule:", 'https://amtrak.com/timetable',
   ])
   expect(state.actions).toBeEmpty()
 })

@@ -4,7 +4,7 @@ Instinct OSS is an open-source personal assistant you host. It answers in short 
 
 | Text | What it does |
 | --- | --- |
-| “Find a train from New York to Boston this Friday after 5 pm.” | Searches the public web and shares the times, prices, and links it can verify. |
+| “Find a train from New York to Boston this Friday after 5 pm.” | Finds the operator’s schedule or booking page without guessing a departure, fare, or seat. |
 | “Find flowers for Saturday delivery under $70 in Brooklyn.” | Compares options and links you to the seller. You build the cart and pay. |
 | “Remember I like an aisle seat.” | Saves the preference on your server. |
 | “Remind me in 10 minutes to call the dentist.” | Schedules a one-time text from your server when reminders are configured. |

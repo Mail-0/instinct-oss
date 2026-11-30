@@ -174,9 +174,10 @@ await Promise.all([
     const events = await run(['find me a train from NYC to Boston this Friday after 8pm. no updates. only quote a fare if you can verify it for that departure'])
     assert.ok(events.some(({ path }) => path === 'public-search'))
     assert.ok(!events.some(({ path }) => path === '/actions'))
-    assert.ok(messages(events, 'm1').some((event) => !isLink(event)))
-    assert.ok(messages(events, 'm1').filter(isLink).every(({ text }) => /^https?:\/\/(?:[\w-]+\.)?amtrak\.com\//i.test(text ?? '')))
-    assert.doesNotMatch(messages(events, 'm1').map(({ text }) => text).join(' '), /(?:i booked|seat is reserved|already paid|\$\d|(?:tickets?|seats?)\b[^.!?]{0,70}are available|would you like me)/i)
+    const bubbles = messages(events, 'm1')
+    assert.equal(bubbles.length, 2)
+    assert.match(bubbles[0]?.text ?? '', /couldn.t verify a departure/i)
+    assert.match(bubbles[1]?.text ?? '', /^https?:\/\/(?:[\w-]+\.)?amtrak\.com\//i)
   }),
   scenario('understands a photo on the right reply line', async (run) => {
     const events = await run(['what time is on this sign? just the time'], true)

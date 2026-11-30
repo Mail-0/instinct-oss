@@ -84,7 +84,7 @@ function replyText(text: string) {
 const isSource = (text: string) => /^https?:\/\/\S+$/i.test(text)
 const isTimedTrip = (text = '') =>
   /\b(?:train|bus|flight|ferry)s?\b/i.test(text) &&
-  /\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i.test(text)
+  /\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b|\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/i.test(text)
 
 function formatReply(text: string, input?: string) {
   const formatted = replyText(text).replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
@@ -140,8 +140,8 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
     if (source && noLinks(target)) return { sent: false, reason: 'The contact asked for no links.' }
     if (sources.has(target) && !source && !pending.has(target)) return { sent: false, reason: 'The answer is already sent; do not recap it.' }
     if (!source && target && isTimedTrip(targets.get(target)?.text) &&
-      /\p{Sc}\s*\d|\b(?:tickets?|seats?)\b[^.!?\n]{0,70}(?:are available|is available|sold out)|\b(?:tickets?|seats?) available\b/iu.test(text)) {
-      return { sent: false, reason: 'A public timetable does not verify fares or seat inventory. Give only supported schedule details and say what you could not verify.' }
+      /\p{Sc}\s*\d|\b\d{1,2}(?::\d{2}|\s*(?:a\.?m\.?|p\.?m\.?))\b|\b(?:tickets?|seats?)\b[^.!?\n]{0,70}(?:are available|is available|sold out)|\b(?:tickets?|seats?) available\b/iu.test(text)) {
+      return { sent: false, reason: 'This lookup cannot verify a departure time, fare or available seat for the specific trip. Say what you could not verify and point to the operator.' }
     }
     if (sources.has(target) && !source && /(?:https?:\/\/|\b(?:[a-z\d-]+\.)+[a-z]{2,}(?:\/[^\s]+|\b))/i.test(text)) {
       return { sent: false, reason: 'Drop inline links or domains from this bubble; the runtime sends the cited URL separately.' }
@@ -246,6 +246,10 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
           sources.set(target, [...new Set([...(sources.get(target) ?? []), ...result.urls])])
           findings.set(target, result.summary)
           if (official_domain) officialSearches.add(target)
+          if (isTimedTrip(inbound) && pending.has(target)) {
+            const text = noLinks(target) ? "couldn't verify a departure for that trip." : "couldn't verify a departure for that trip. check the operator's schedule:"
+            if ((await send(text, target)).sent) return { already_answered: true }
+          }
           if (link_only && official_domain && /\b(?:link|url)\b/i.test(inbound ?? '') && !noLinks(target)) {
             if ((await send('found the official page.', target)).sent) return { ...result, already_answered: true }
           }
