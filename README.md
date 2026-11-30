@@ -34,9 +34,9 @@ Sync enables steering, but the SDK does not sync timing or mid-turn policy. The 
 
 ## Self-host it and text it
 
-1. Complete the quickstart without attaching a line. Generate the agent's **signing secret** in Keiki's [external harness settings](https://onkeiki.com/docs/external-harness#configure-an-agent).
-2. On your Bun host, set `KEIKI_SIGNING_SECRET`, `OPENAI_API_KEY`, and `KEIKI_ALLOWED_SENDERS` in the environment. Use a comma-separated list of full phone numbers such as `+12025550123`. Run `bun start` and expose the server behind HTTPS. It listens on port 8789 by default; `/healthz` returns its health status.
-3. In the environment where you sync, set `KEIKI_DISPATCH_URL` to your public HTTPS endpoint ending in `/keiki/turn`, then run `bun run sync` again with the same agent name and Keiki API key. The OpenAI key and signing secret stay on your server and are not sent by sync.
+1. Complete the quickstart without attaching a line. Set `KEIKI_DISPATCH_URL` to your public HTTPS endpoint ending in `/keiki/turn`, then run `bun run sync` again with the same agent name and Keiki API key. This switches the agent to the external harness.
+2. Under **Connect your agent** in Keiki, choose **Generate secret** for the [push endpoint](https://onkeiki.com/docs/external-harness#configure-an-agent).
+3. On your Bun host, set `KEIKI_SIGNING_SECRET`, `OPENAI_API_KEY`, and `KEIKI_ALLOWED_SENDERS`. Use a comma-separated list of full phone numbers such as `+12025550123`. Run `bun start` behind HTTPS. It listens on port 8789 by default; `/healthz` returns its health status. The OpenAI key and signing secret are not sent by sync.
 4. Attach an [iMessage line](https://onkeiki.com/docs/channels#imessage-lines) under **Channels**, with group chats off. Text it from an approved number. Try two unrelated questions in quick succession to see separate reply lines, then send a longer travel search to see a tapback before the result.
 
 Your server runs the model and rejects unsigned dispatches. Only approved 1:1 phone-number conversations can run the model or errand tools. Group chats and Apple ID email handles aren't supported in this private mode. This isn't a standalone iMessage provider; Keiki still runs the line and managed tools.
