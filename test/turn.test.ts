@@ -118,6 +118,16 @@ test('one inbound text does not receive a paraphrased recap after a reply and so
   expect(state.delivered.map(({ text }) => text)).toEqual(['Take the 5:42.', 'https://example.org/train'])
 })
 
+test('a source-only bubble does not suppress the final answer', async () => {
+  const state = fixture({ messages: [{ text: 'Find a train.' }] })
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('reply', { text: 'https://example.org/train' }, 'link')),
+    answer,
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(state.delivered.map(({ text }) => text)).toEqual(['https://example.org/train', 'Direct answer.'])
+})
+
 test('a Keiki-managed loop is ignored entirely', async () => {
   const model = new MockLanguageModelV4({ doGenerate: answer })
   const state = fixture({ quietLoop: true })

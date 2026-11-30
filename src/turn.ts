@@ -96,7 +96,8 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
       }),
     },
     async finish(text: string) {
-      if (text && (!sent.size || incoming > 1) && !sent.has(text)) await send(text)
+      const answered = [...sent].some((bubble) => !/^https?:\/\/\S+$/i.test(bubble))
+      if (text && (!answered || incoming > 1) && !sent.has(text)) await send(text)
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
     },
   }
