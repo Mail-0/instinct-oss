@@ -49,7 +49,7 @@ Set `INSTINCT_FOLLOW_UP_TIMEZONE` to an IANA zone such as `America/Chicago` to l
 
 ## Let it act
 
-Keiki can run abilities for the agent, such as shopping, a wallet with spending caps, a browser, files, location, and secure cards for anything sensitive. To use them, list the abilities in `KEIKI_CAPABILITIES` as `slug@version` before `bun run sync`, and set `INSTINCT_ENABLE_KEIKI_ACTIONS=1` on your host. Your model then sees those tools on each turn; they execute on Keiki.
+Keiki can run abilities for the agent, such as shopping, a wallet with spending caps, a browser, files, location, and secure cards for anything sensitive. Turn on Shopping or Payments under the agent's abilities in the Keiki dashboard, set `KEIKI_ENABLE_BROWSER=1` for the browser, and list published capabilities such as `cards@1.0.0` in `KEIKI_CAPABILITIES` before `bun run sync`. Then set `INSTINCT_ENABLE_KEIKI_ACTIONS=1` on your host. Your model then sees those tools on each turn; they execute on Keiki.
 
 The server blocks any checkout or purchase authorization unless the assistant already texted a price and the contact's newest message is only a yes (“yes”, “go ahead”, “ok do it”). A question or a change is not a yes. Keiki applies its own confirmation and spending limits as well. Leave both settings unset to keep Keiki to the line only.
 

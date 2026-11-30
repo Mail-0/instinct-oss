@@ -11,7 +11,7 @@ export function createErrandAssistant(env: Record<string, string | undefined> = 
     throw new Error('KEIKI_DISPATCH_URL must be a public HTTPS URL ending in /keiki/turn.')
   }
 
-  // Abilities Keiki runs for this agent, e.g. "cards@1.0.0". Empty keeps Keiki to the line only.
+  // Published capabilities Keiki runs for this agent, e.g. "cards@1.0.0". Empty keeps Keiki to the line only.
   const capabilities = (env.KEIKI_CAPABILITIES ?? '').split(',').map((entry) => entry.trim()).filter(Boolean).map((entry) => {
     const [slug, version] = entry.split('@')
     if (!slug || !version) throw new Error('KEIKI_CAPABILITIES entries look like slug@version, separated by commas.')
@@ -30,6 +30,7 @@ export function createErrandAssistant(env: Record<string, string | undefined> = 
       tools: [],
       steering: { debounceWindow: '2 seconds', midTurnStrategy: 'append', maxBatch: 5 },
       capabilities,
+      ...(env.KEIKI_ENABLE_BROWSER === '1' ? { browser: { enabled: true } } : {}),
     },
   })
 }
