@@ -23,6 +23,12 @@ function isEligible(message: Inbound) {
   return isContactMessage(message) && !message.screening?.flagged
 }
 
+function nativeMessageId(message: Inbound) {
+  const id = message.messageId
+  const prefix = `[Message; message_id=${id}`
+  return id && (message.content?.startsWith(prefix + ']') || message.content?.startsWith(prefix + ';')) ? id : undefined
+}
+
 function createTurnFetch(onSuppressed: () => void): typeof fetch {
   async function sendTurnRequest(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     const response = await fetch(input, init)
@@ -173,9 +179,7 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
     addTargets(messages: readonly Inbound[]) {
       for (const message of messages) {
         if (!isEligible(message)) continue
-        const id = message.messageId
-        const prefix = `[Message; message_id=${id}`
-        const native = id && (message.content?.startsWith(prefix + ']') || message.content?.startsWith(prefix + ';')) ? id : undefined
+        const native = nativeMessageId(message)
         if (native && targets.has(native)) continue
         incoming++
         if (native) targets.set(native, message)
@@ -194,6 +198,12 @@ function deliveryTools({ client, abortSignal, sendUntracked = client.message, is
       return answered
     },
     hasPending: () => pending.size > 0,
+    handled(messages: readonly Inbound[]) {
+      return messages.every((message) => {
+        const id = nativeMessageId(message)
+        return id && targets.has(id) && !pending.has(id)
+      })
+    },
     tools: {
       ...(search ? { search_public_web: tool({
         description: 'Look up current public facts. Give one focused query without private information. To find an official source, set its known domain in official_domain. Set link_only if the requested deliverable is just an official link; the runtime can send it for you. Set skip_progress if the contact asked not to be updated.',
@@ -334,13 +344,26 @@ export function createInstinctTurn(
     const delivery = deliveryTools(ctx, transcript, search)
     delivery.addTargets(turn.messages)
     const arrivals = client.arrivals
+    const complete = client.complete
+    const pulledBatches = new Map<number, readonly Inbound[]>()
     // The SDK uses this same client when it pulls and acknowledges mid-turn arrivals.
     client.arrivals = async (input) => {
       const result = await arrivals(input)
       if (!result.ok) return result
       const batches = result.data.map((batch) => ({ ...batch, messages: batch.messages.filter(isEligible) }))
-      for (const batch of batches) delivery.addTargets(batch.messages)
+      for (const batch of batches) {
+        delivery.addTargets(batch.messages)
+        pulledBatches.set(batch.sequence, batch.messages)
+      }
       return { ...result, data: batches }
+    }
+    if (complete) client.complete = (input) => {
+      if (input.status !== 'failed' || !pulledBatches.size) return complete(input)
+      const consumedArrivals = [...pulledBatches.entries()]
+        .filter(([, messages]) => delivery.handled(messages))
+        .map(([sequence]) => sequence)
+        .sort((a, b) => a - b)
+      return complete({ ...input, consumedArrivals })
     }
     try {
       const quick = await delivery.answerQuickQuestions()

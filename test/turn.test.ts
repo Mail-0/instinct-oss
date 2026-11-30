@@ -263,13 +263,14 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
   expect(model.doGenerateCalls).toHaveLength(0)
 })
 
-test.each(['delivered', 'rejected', 'missing', 'partial', 'unsupported', 'suppressed'] as const)('signed push completes only answered arrivals (%s)', async (replyStatus) => {
+test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported', 'suppressed'] as const)('signed push completes only answered arrivals (%s)', async (replyStatus) => {
   const secret = 'fixture-secret'
   const requests: { path: string; body: unknown }[] = []
+  const unrelated = { text: 'Unrelated question.', content: '[Message; message_id=fourth]\nUnrelated question.', messageId: 'fourth' }
   const arrival = { sequence: 1, messages: [
     { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
     { text: 'screened', content: '[Message; message_id=flagged]\nscreened', messageId: 'flagged', screening: { flagged: true } },
-    ...(replyStatus === 'partial' ? [{ text: 'Unrelated question.', content: '[Message; message_id=fourth]\nUnrelated question.', messageId: 'fourth' }] : []),
+    ...(replyStatus === 'partial' ? [unrelated] : []),
   ] }
   let pulls = 0
   const transport = Bun.serve({
@@ -285,7 +286,8 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'unsupported', 'suppre
         if (!authenticated) return Response.json({ error: 'unauthorized' }, { status: 401 })
       }
       if (url.pathname === '/arrivals') {
-        const listed = ++pulls === 2 && url.searchParams.get('after') === '0' ? [arrival] : []
+        const listed = ++pulls === 2 && url.searchParams.get('after') === '0'
+          ? [arrival, ...(replyStatus === 'split' ? [{ sequence: 2, messages: [unrelated] }] : [])] : []
         return Response.json({ arrivals: listed })
       }
       const body = await request.json().catch(() => null)
@@ -313,7 +315,7 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'unsupported', 'suppre
       ...(replyStatus === 'missing' ? [{ ...answer, content: [] }] : [
         step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third', superseded_message_ids: ['first', 'second'] }, 'reply')),
         { ...answer, content: [{ type: 'text' as const, text: 'Using $130.' }] },
-        ...(replyStatus === 'partial' ? [step(call('resolve_superseded', { message_id: 'fourth', answered_by_message_id: 'third' }, 'bad-resolution'))] : []),
+        ...(replyStatus === 'partial' || replyStatus === 'split' ? [step(call('resolve_superseded', { message_id: 'fourth', answered_by_message_id: 'third' }, 'bad-resolution'))] : []),
       ]),
     ] })
     let completed: Promise<unknown> | undefined
@@ -350,10 +352,10 @@ test.each(['delivered', 'rejected', 'missing', 'partial', 'unsupported', 'suppre
         expect.any(String), (sends[0]!.body as { idempotencyKey?: string }).idempotencyKey,
       ])
     }
-    const errors = { missing: 'progress_without_reply', partial: 'unanswered_inbound_messages', rejected: 'message_delivery_failed:recipient_reply_required' } as const
+    const errors = { missing: 'progress_without_reply', partial: 'unanswered_inbound_messages', split: 'unanswered_inbound_messages', rejected: 'message_delivery_failed:recipient_reply_required' } as const
     expect(requests).toContainEqual({ path: '/complete', body: replyStatus === 'delivered' || replyStatus === 'unsupported' || replyStatus === 'suppressed'
       ? { status: 'completed', consumedArrivals: [1] }
-      : { status: 'failed', error: errors[replyStatus] } })
+      : { status: 'failed', error: errors[replyStatus], consumedArrivals: replyStatus === 'split' ? [1] : [] } })
     expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
   } finally {
     await transport.stop(true)
