@@ -35,6 +35,7 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
   const targets = new Set<string>()
   const reacted = new Set<string>()
   const sent = new Set<string>()
+  let incoming = 0
   let failed: string | undefined
   const canSend = () => !abortSignal.aborted && !failed
 
@@ -55,7 +56,9 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
   return {
     addTargets(messages: readonly Inbound[]) {
       for (const message of messages) {
-        if (!isContactMessage(message) || message.screening?.flagged || !message.messageId) continue
+        if (!isContactMessage(message) || message.screening?.flagged) continue
+        incoming++
+        if (!message.messageId) continue
         const prefix = `[Message; message_id=${message.messageId}`
         if (message.content?.startsWith(prefix + ']') || message.content?.startsWith(prefix + ';')) {
           targets.add(message.messageId)
@@ -93,7 +96,7 @@ function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: Mo
       }),
     },
     async finish(text: string) {
-      if (text && !sent.has(text)) await send(text)
+      if (text && (!sent.size || incoming > 1) && !sent.has(text)) await send(text)
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
     },
   }

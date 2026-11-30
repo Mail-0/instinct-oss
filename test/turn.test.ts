@@ -107,6 +107,17 @@ test('an untrusted target is rejected and a distinct final answer is delivered',
   ])
 })
 
+test('one inbound text does not receive a paraphrased recap after a reply and source link', async () => {
+  const state = fixture({ messages: [{ text: 'Find a train.' }] })
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('reply', { text: 'Take the 5:42.' }, 'train')),
+    step(call('reply', { text: 'https://example.org/train' }, 'link')),
+    { ...answer, content: [{ type: 'text', text: 'I found a train at 5:42. Want more details?' }] },
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(state.delivered.map(({ text }) => text)).toEqual(['Take the 5:42.', 'https://example.org/train'])
+})
+
 test('a Keiki-managed loop is ignored entirely', async () => {
   const model = new MockLanguageModelV4({ doGenerate: answer })
   const state = fixture({ quietLoop: true })
