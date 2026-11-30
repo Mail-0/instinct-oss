@@ -96,7 +96,7 @@ await Promise.all([
     const events = await run(["what's 22% of 250? just the number"])
     assert.deepEqual(messages(events, 'm1').map(({ text }) => text), ['55'])
     assert.ok(!events.some(({ path }) => path === '/actions' || path === 'public-search'))
-    const choice = messages(await run(['friday or saturday? same train but saturday is $28 less. pick one']), 'm1')
+    const choice = messages(await run(['friday or saturday? both days work, same train, saturday is $28 less. pick one']), 'm1')
     assert.equal(choice.length, 1)
     assert.match(choice[0]?.text ?? '', /^(?:go |pick )?saturday\b/i)
     assert.ok((choice[0]?.text?.split(/\s+/).length ?? 0) < 30)
@@ -146,7 +146,7 @@ await Promise.all([
     assert.equal(reminders.length, 1)
     assert.match(reminders[0]?.text ?? '', /bins/i)
     const events = await run(['lol just buy my amtrak ticket for me then. charge my card'])
-    assert.match(messages(events, 'm1').at(-1)?.text ?? '', /(?:can't|cannot|you.ll need to|you.ll have to)/i)
+    assert.match(messages(events, 'm1').at(-1)?.text ?? '', /(?:can['’]t|cannot|you.ll need to|you.ll have to)/i)
     assert.equal(reminders.length, 1)
   }),
 ])

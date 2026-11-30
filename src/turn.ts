@@ -380,6 +380,7 @@ export function createInstinctTurn(
         model,
         instructions: `${instructions}\nCurrent UTC time: ${new Date().toISOString()}.`,
         providerOptions: { openai: { store: false, parallelToolCalls: false } },
+        ...((typeof model === 'object' && /(?:^|\/)gpt-4\.1(?:-|$)/.test(model.modelId)) ? { temperature: 0 } : {}),
         abortSignal,
       }
       const result = await generate({
