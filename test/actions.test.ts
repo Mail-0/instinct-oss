@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { tool, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { approvedToSpend, keikiActions } from '../src/actions'
+import { approvedToSpend, keikiActions, TOOL_NOTE } from '../src/actions'
 
 const quote: ModelMessage[] = [
   { role: 'user', content: 'order peonies for mom under $70' },
@@ -11,7 +11,12 @@ const quote: ModelMessage[] = [
 test('spending needs a quoted price and a plain yes in the newest message', () => {
   expect(approvedToSpend([...quote, { role: 'user', content: 'yes' }])).toBe(true)
   expect(approvedToSpend([...quote, { role: 'user', content: 'Go ahead!' }])).toBe(true)
+  expect(approvedToSpend([...quote, { role: 'assistant', content: TOOL_NOTE + '{}' }, { role: 'user', content: '[Message; message_id=m9]\nyes' }])).toBe(true)
+  expect(approvedToSpend([quote[0]!, { role: 'assistant', content: TOOL_NOTE + '{"total":"$64"}' }, { role: 'assistant', content: 'Found one. Want it?' }, { role: 'user', content: 'yes' }])).toBe(false)
   expect(approvedToSpend(quote.slice(0, 1))).toBe(false)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'ok so what is the total again' }])).toBe(false)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'yes please, go ahead' }])).toBe(true)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'sure?' }])).toBe(false)
   expect(approvedToSpend(quote)).toBe(false)
   expect(approvedToSpend([...quote, { role: 'user', content: 'yes but make it tulips' }])).toBe(false)
   expect(approvedToSpend([...quote, { role: 'user', content: 'ok wait' }])).toBe(false)

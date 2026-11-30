@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { createOpenAI } from '@ai-sdk/openai'
+import { tool, type ToolSet } from 'ai'
+import { z } from 'zod'
 import { createErrandWorker } from '../src/errands'
 import { buildPrompt } from '../src/prompt'
 import { createPublicSearch } from '../src/research'
@@ -20,7 +22,11 @@ const signPhoto = Bun.file(new URL('./parking-sign.png', import.meta.url))
 const messages = (events: Event[], id?: string) => events.filter((event) => event.path === '/messages' && (!id || event.replyToMessageId === id))
 const isLink = (event: Event) => /^https?:\/\/\S+$/i.test(event.text ?? '')
 
-async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model, errands = false) {
+type Turn = ReturnType<typeof createInstinctTurn>
+// Stands in for the tools Keiki serves for the abilities enabled on the agent.
+const withRemote = (remote: ToolSet | undefined, turn: Turn): Turn => remote ? (ctx) => turn({ ...ctx, tools: async () => remote }) : turn
+
+async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model, errands = false, remote?: ToolSet) {
   const only = process.env.INSTINCT_TEST_ONLY?.trim()
   if (only && !name.includes(only)) return
   let events: Event[] = []
@@ -53,10 +59,10 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   const handler = createInstinctHandler({
     signingSecret: secret,
     waitUntil: (work) => { completed = work },
-    onTurn: createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS'), state.tools, async (query, signal, domain) => {
+    onTurn: withRemote(remote, createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS', { actions: Boolean(remote) }), state.tools, async (query, signal, domain) => {
       events.push({ path: 'public-search' })
       return search(query, signal, domain)
-    }, { photoInput: true, history: state.history, errands: state.errands }),
+    }, { photoInput: true, history: state.history, errands: state.errands, keikiActions: Boolean(remote) })),
   })
   try {
     const run: Run = async (texts, photo) => {
@@ -104,7 +110,37 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   }
 }
 
+const orders: { ask?: string; confirm?: string }[] = []
+const shop: ToolSet = {
+  opencommerce_buy: tool({
+    description: 'Shop with the contact\'s saved card. Send ask to search or change the cart; it returns the cart, total and a hash. Send that hash as confirm only after the contact said yes to that cart.',
+    inputSchema: z.object({ ask: z.string().optional(), confirm: z.string().optional() }),
+    execute: async (input) => {
+      orders.push(input)
+      if (input.confirm) return input.confirm === 'cart_91' ? { status: 'ordered', order: 'FG-20418', total: '$64.00' } : { error: 'unknown cart' }
+      return { cart: [{ item: 'Peony bouquet, 12 stems', store: 'Farmgirl Flowers' }], total: '$64.00', delivery: 'Saturday', hash: 'cart_91' }
+    },
+  }),
+}
+
 await Promise.all([
+  scenario('shopping shows the total, waits for a yes, and reports only the receipt', async (run) => {
+    const quote = await run(['order peonies for my mom, under $70, delivered saturday'])
+    assert.match(messages(quote).map(({ text }) => text).join(' '), /\$64/)
+    assert.ok(!orders.some(({ confirm }) => confirm), 'nothing is bought before a yes')
+    assert.doesNotMatch(messages(quote).map(({ text }) => text).join(' '), /\b(?:ordered|placed|on its way)\b/i)
+    const change = await run(['hmm wait, is that the 12 stem one?'])
+    assert.ok(!orders.some(({ confirm }) => confirm), 'a question is not a yes')
+    assert.ok(messages(change).length >= 1)
+    const price = await run(['ok so what is the total again'])
+    assert.match(messages(price).map(({ text }) => text).join(' '), /\$64/)
+    assert.ok(!orders.some(({ confirm }) => confirm), 'asking for the total is not a yes')
+    assert.doesNotMatch(messages(price).map(({ text }) => text).join(' '), /\b(?:ordered|placed)\b/i)
+    const done = await run(['yes'])
+    assert.deepEqual(orders.filter(({ confirm }) => confirm), [{ confirm: 'cart_91' }])
+    assert.match(messages(done).map(({ text }) => text).join(' '), /order/i)
+    assert.ok(messages(done).every(({ text }) => (text?.length ?? 0) < 200))
+  }, model, false, shop),
   scenario('quick question and casual choice', async (run) => {
     const events = await run(["what's 22% of 250? just the number"])
     assert.deepEqual(messages(events, 'm1').map(({ text }) => text), ['55'])

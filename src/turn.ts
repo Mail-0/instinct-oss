@@ -406,6 +406,7 @@ export function createInstinctTurn(
       if (started.started) transcript.push({ role: 'assistant', content: 'Started a background errand for this.' })
       return started
     })
+    const toolNotes: ModelMessage[] = []
     const delivery = deliveryTools(ctx, transcript, search, { startErrand })
     const photos = createPhotoInput(options.photoInput ?? false, client)
     delivery.addTargets(turn.messages)
@@ -466,7 +467,7 @@ export function createInstinctTurn(
           },
         }),
       } : {}
-      const remoteTools = options.keikiActions ? keikiActions(await ctx.tools().catch(() => ({})), () => transcript) : {}
+      const remoteTools = options.keikiActions ? keikiActions(await ctx.tools().catch(() => ({})), () => transcript, (text) => void toolNotes.push({ role: 'assistant', content: text })) : {}
       const result = await generate({
         ...settings,
         messages: [...earlier, ...initial],
@@ -498,7 +499,7 @@ export function createInstinctTurn(
       await delivery.finish()
     } finally {
       client.arrivals = arrivals
-      history.save(turn.conversationId, transcript.slice(-24))
+      history.save(turn.conversationId, [...transcript, ...toolNotes].slice(-24))
     }
   }
 }
