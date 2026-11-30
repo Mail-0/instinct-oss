@@ -19,7 +19,8 @@ export function createErrandAssistant(env: Record<string, string | undefined> = 
       loops: { enabled: true },
       scrape: true,
       guards: true,
-      steering: { debounceWindow: '2 seconds', midTurnStrategy: 'interrupt', maxBatch: 5 },
+      // Sync enables steering; Keiki reads the hosted policy from the API key.
+      steering: { debounceWindow: '2 seconds', midTurnStrategy: 'append', maxBatch: 5 },
       capabilities: [{ slug: 'instinct', version: '1.0.0' }],
     },
   })

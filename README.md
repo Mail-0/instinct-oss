@@ -30,6 +30,8 @@ Instinct OSS is an open-source starter for building an Instinct-style personal a
 
 Keiki hosts the agent and runs its [browser, schedules and conversation](https://onkeiki.com/docs/cloud-agents). The starter installs Keiki's official Instinct capability for per-user errand and preference storage. No separate web server, database, cron service, or model API key is required. Browser work depends on what each site supports.
 
+Sync enables steering, but the SDK does not sync timing or mid-turn policy. The hosted agent uses the Keiki policy on its key. To stop active work when a new text arrives instead of waiting for the next tool boundary, set `steering_config.midTurnStrategy` to `interrupt` via the [developer API](https://onkeiki.com/docs/cloud-agents#developer-rest-api) using a dedicated org-wide key; it applies to that key's agents.
+
 ## What can I customize?
 
 Edit [the personality and tool instructions](src/prompt.ts) or [the agent configuration](src/agent.ts), then run `bun run sync` with the same key and agent name. Changing the name or key can create a separate agent. Set `KEIKI_AGENT_NAME` before the first sync if you want a different name.
