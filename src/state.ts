@@ -71,10 +71,12 @@ export function createState(path: string, sendReminder?: SendReminder) {
             inputSchema: page,
             execute: ({ offset = 0 }) => db.query('SELECT id, due, text, failed FROM reminders WHERE sender = ? ORDER BY due, id LIMIT 20 OFFSET ?').all(sender, offset),
           }),
-          cancel_reminder: tool({
-            description: 'Cancel one pending reminder belonging to this contact.',
-            inputSchema: z.object({ id: z.string() }),
-            execute: ({ id }) => ({ cancelled: db.run('DELETE FROM reminders WHERE sender = ? AND id = ?', [sender, id]).changes > 0 }),
+          cancel_reminders: tool({
+            description: 'Cancel the requested reminders by ID. Use list_reminders first to find their IDs.',
+            inputSchema: z.object({ ids: z.array(z.string()).min(1).max(20) }),
+            execute: ({ ids }) => ({ cancelled: db.run(
+              `DELETE FROM reminders WHERE sender = ? AND id IN (${ids.map(() => '?').join(', ')})`, [sender, ...ids],
+            ).changes }),
           }),
         } : {}),
       }

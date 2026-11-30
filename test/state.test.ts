@@ -76,7 +76,11 @@ test('saved notes and reminders have more pages and the next due reminder can be
     expect(first).toHaveLength(20)
     expect(first[0]?.due).toBe(start)
     expect(await tools.list_reminders!.execute!({ offset: 20 }, options)).toEqual([expect.objectContaining({ due: start + 20_000 })])
-    expect(await tools.cancel_reminder!.execute!({ id: first[0]!.id }, options)).toEqual({ cancelled: true })
+    const otherTools = state.tools(other)
+    const { id: foreignId } = await otherTools.schedule_reminder!.execute!({ at: new Date(start).toISOString(), text: 'Other reminder' }, options) as { id: string }
+    expect(await tools.cancel_reminders!.execute!({ ids: [...first.map(({ id }) => id), foreignId].slice(1) }, options)).toEqual({ cancelled: 19 })
+    expect(await tools.cancel_reminders!.execute!({ ids: [first[0]!.id] }, options)).toEqual({ cancelled: 1 })
+    expect(await otherTools.list_reminders!.execute!({}, options)).toEqual([expect.objectContaining({ id: foreignId })])
   } finally {
     state.close()
   }
