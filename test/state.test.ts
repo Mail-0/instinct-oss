@@ -35,7 +35,7 @@ test('local reminders are sent once and closed errands are skipped', async () =>
   const sent: string[] = []
   const state = createState(':memory:', async ({ text }) => {
     sent.push(text)
-    return 'accepted'
+    return { status: 'accepted' }
   })
   try {
     const tools = state.tools(sender)
@@ -59,7 +59,7 @@ test('local reminders are sent once and closed errands are skipped', async () =>
 })
 
 test('saved notes and reminders have more pages and the next due reminder can be cancelled', async () => {
-  const state = createState(':memory:', async () => 'accepted')
+  const state = createState(':memory:', async () => ({ status: 'accepted' }))
   try {
     const tools = state.tools(sender)
     for (let i = 0; i <= 50; i++) {
@@ -96,23 +96,47 @@ test('saved notes and reminders have more pages and the next due reminder can be
   }
 })
 
-test('reminder delivery reuses one send key and ignores numbers removed from the allowlist', async () => {
+test('reminder delivery honors an in-progress retry with the same key and separates terminal receipts', async () => {
   const calls: Array<{ key: string | null; body: unknown }> = []
   const mockFetch: typeof fetch = Object.assign(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     expect(String(url)).toBe('https://onkeiki.com/api/v1/developer/messaging/messages')
     calls.push({ key: new Headers(init?.headers).get('Idempotency-Key'), body: JSON.parse(String(init?.body)) })
-    return calls.length === 1
-      ? Response.json({ status: 'delivery_unknown' }, { status: 202 })
-      : Response.json({ status: 'accepted' }, { status: 201 })
+    return [
+      () => Response.json({ code: 'operation_in_progress', operationId: 'pending' }, { status: 409, headers: { 'Retry-After': '2' } }),
+      () => Response.json({ status: 'accepted', operationId: 'accepted' }, { status: 201 }),
+      () => Response.json({ status: 'queued', operationId: 'queued' }, { status: 202 }),
+      () => Response.json({ status: 'delivery_unknown', operationId: 'unknown' }, { status: 202 }),
+      () => Response.json({ status: 'rejected', code: 'provider_rate_limited' }, { status: 429 }),
+    ][calls.length - 1]!()
   }, { preconnect: fetch.preconnect })
   const send = createReminderSender('fixture-key', 'line_example', new Set([sender]), mockFetch)
   const reminder = { id: 'stable-id', due: Date.now(), text: 'Call the dentist.', note: null }
-  expect(await send({ ...reminder, sender: other })).toBe('failed')
-  expect(await send({ ...reminder, sender })).toBe('retry')
-  expect(await send({ ...reminder, sender })).toBe('accepted')
+  expect(await send({ ...reminder, sender: other })).toMatchObject({ status: 'failed', code: 'sender_not_allowed' })
+  expect(await send({ ...reminder, sender })).toMatchObject({ status: 'retry', retryAfterMs: 2000, operationId: 'pending' })
+  expect(await send({ ...reminder, sender })).toMatchObject({ status: 'accepted', operationId: 'accepted' })
+  expect(await send({ ...reminder, sender })).toMatchObject({ status: 'queued', operationId: 'queued' })
+  expect(await send({ ...reminder, sender })).toMatchObject({ status: 'delivery_unknown', operationId: 'unknown' })
+  expect(await send({ ...reminder, sender })).toMatchObject({ status: 'failed', code: 'provider_rate_limited' })
   const expected = {
     key: 'instinct-reminder-stable-id',
     body: { target: { connectionId: 'line_example', recipient: sender }, text: reminder.text },
   }
-  expect(calls).toEqual([expected, expected])
+  expect(calls).toEqual(Array(5).fill(expected))
+})
+
+test.each(['accepted', 'queued', 'delivery_unknown', 'failed'] as const)('a %s reminder outcome is recorded without retrying it', async (status) => {
+  let sends = 0
+  const state = createState(':memory:', async () => ({ status, operationId: `op-${++sends}` }))
+  try {
+    const tools = state.tools(sender)
+    const due = Date.now() + 60_000
+    await tools.schedule_reminder!.execute!({ at: new Date(due).toISOString(), text: 'Bins.' }, options)
+    await state.deliverDue(due)
+    await state.deliverDue(due + 60_000)
+    expect(sends).toBe(1)
+    expect(await tools.list_reminder_receipts!.execute!({}, options)).toEqual([expect.objectContaining({ outcome: status, text: 'Bins.' })])
+    expect(await state.tools(other).list_reminder_receipts!.execute!({}, options)).toEqual([])
+  } finally {
+    state.close()
+  }
 })

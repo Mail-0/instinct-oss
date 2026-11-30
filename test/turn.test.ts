@@ -95,16 +95,17 @@ test('uses one native tapback and anchors separate answer and source bubbles', a
   expect(model.doGenerateCalls[0]?.providerOptions).toEqual({ openai: { store: false, parallelToolCalls: false } })
 })
 
-test('an untrusted target is rejected and a distinct final answer is delivered', async () => {
+test('an untrusted target is rejected and a missing reply is repaired on its own thread', async () => {
   const state = fixture()
   const model = new MockLanguageModelV4({ doGenerate: [
     step(call('reply', { text: 'in the wrong place', reply_to_message_id: 'guessed' }, 'invalid')),
     step(call('reply', { text: 'Take the 5:42.', reply_to_message_id: 'first' }, 'train')),
     answer,
+    step(call('reply', { text: '40.8', reply_to_message_id: 'second' }, 'math')),
   ] })
   await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
   expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
-    ['Take the 5:42.', 'first'], ['Direct answer.', undefined],
+    ['Take the 5:42.', 'first'], ['40.8', 'second'],
   ])
 })
 
@@ -137,7 +138,8 @@ test('progress, reply, and final text drop prose em dashes without changing sour
     step(call('acknowledge', { text: 'still checking', reply_to_message_id: 'first' }, 'again')),
     step(call('reply', { text: 'Take the 5:42 — it runs 5—7 days a week.', reply_to_message_id: 'first' }, 'train')),
     step(call('reply', { text: url, reply_to_message_id: 'first' }, 'source')),
-    { ...answer, content: [{ type: 'text', text: 'Monday—Friday costs $50—$80.' }] },
+    step(call('reply', { text: 'Monday—Friday costs $50—$80.', reply_to_message_id: 'second' }, 'range')),
+    { ...answer, content: [{ type: 'text', text: 'Do not send a recap.' }] },
   ] })
   await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
   expect(state.delivered.map(({ text }) => text)).toEqual([
@@ -155,6 +157,63 @@ test('a progress bubble does not suppress the final answer to a single text', as
   expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
     ['checking the timetable', 'train'], ['Direct answer.', 'train'],
   ])
+})
+
+test('identical answers on different messages are not deduplicated or followed by a recap', async () => {
+  const state = fixture()
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('reply', { text: 'yes', reply_to_message_id: 'first' }, 'first')),
+    step(call('reply', { text: 'yes', reply_to_message_id: 'second' }, 'second')),
+    step(call('reply', { text: 'yes', reply_to_message_id: 'second' }, 'duplicate')),
+    answer,
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([['yes', 'first'], ['yes', 'second']])
+})
+
+test.each([false, true])('real research ordering and source anchor with no-progress=%p', async (quiet) => {
+  const state = fixture({ messages: [{
+    text: quiet ? 'No updates, check the train.' : 'Check the train.',
+    content: '[Message; message_id=train]\nCheck the train.', messageId: 'train',
+  }] })
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('search_public_web', { query: 'train timetable', reply_to_message_id: 'train', progress_text: 'checking the timetable' }, 'search')),
+    step(call('reply', { text: 'last one is at 11:42.', reply_to_message_id: 'train' }, 'reply')),
+    { ...answer, content: [] },
+  ] })
+  const url = 'https://example.org/train'
+  await createInstinctTurn(model, new Set([allowed]), instructions, () => ({}), async () => {
+    expect(state.actions).toHaveLength(quiet ? 0 : 1)
+    expect(state.delivered).toHaveLength(quiet ? 0 : 1)
+    return { summary: 'Last train: 11:42.', urls: [url] }
+  })(state.ctx)
+  expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
+    ...(quiet ? [] : [['checking the timetable', 'train']]), ['last one is at 11:42.', 'train'], [url, 'train'],
+  ])
+})
+
+test.each([true, false])('official link requests keep the rapid answer separate (verified=%p)', async (verified) => {
+  const request = 'send me the official railway timetable link'
+  const math = 'what’s 22% of 250? just the number'
+  const state = fixture({ messages: [
+    { text: request, content: `[Message; message_id=train]\n${request}`, messageId: 'train' },
+    { text: math, content: `[Message; message_id=math]\n${math}`, messageId: 'math' },
+  ] })
+  const url = 'https://rail.example/timetable'
+  const model = new MockLanguageModelV4({ doGenerate: [
+    step(call('search_public_web', { query: 'train timetable', reply_to_message_id: 'train', official_domain: 'rail.example', link_only: true }, 'search')),
+    { ...answer, content: [] },
+    { ...answer, content: [] },
+  ] })
+  await createInstinctTurn(model, new Set([allowed]), instructions, () => ({}), async (_query, _signal, domain) => {
+    expect(domain).toBe('rail.example')
+    expect(state.delivered[0]).toMatchObject({ text: '55', replyToMessageId: 'math' })
+    return verified ? { summary: 'Schedules.', urls: [url] } : { summary: '', urls: [] }
+  })(state.ctx)
+  expect(state.delivered.slice(1).every(({ replyToMessageId }) => replyToMessageId === 'train')).toBe(true)
+  expect(state.delivered.map(({ text }) => text)).toEqual(verified
+    ? ['55', 'checking that now', 'found the official page.', url]
+    : ['55', 'checking that now', "couldn't verify that just now."])
 })
 
 test('a Keiki-managed loop is ignored entirely', async () => {
@@ -204,12 +263,14 @@ test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', as
   expect(model.doGenerateCalls).toHaveLength(0)
 })
 
-test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves corrections without a delivered reply (%s)', async (replyStatus) => {
+test.each(['delivered', 'rejected', 'missing', 'partial', 'split', 'unsupported', 'suppressed'] as const)('signed push completes only answered arrivals (%s)', async (replyStatus) => {
   const secret = 'fixture-secret'
   const requests: { path: string; body: unknown }[] = []
+  const unrelated = { text: 'Unrelated question.', content: '[Message; message_id=fourth]\nUnrelated question.', messageId: 'fourth' }
   const arrival = { sequence: 1, messages: [
     { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
     { text: 'screened', content: '[Message; message_id=flagged]\nscreened', messageId: 'flagged', screening: { flagged: true } },
+    ...(replyStatus === 'partial' ? [unrelated] : []),
   ] }
   let pulls = 0
   const transport = Bun.serve({
@@ -225,13 +286,16 @@ test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves 
         if (!authenticated) return Response.json({ error: 'unauthorized' }, { status: 401 })
       }
       if (url.pathname === '/arrivals') {
-        const listed = ++pulls === 2 && url.searchParams.get('after') === '0' ? [arrival] : []
+        const listed = ++pulls === 2 && url.searchParams.get('after') === '0'
+          ? [arrival, ...(replyStatus === 'split' ? [{ sequence: 2, messages: [unrelated] }] : [])] : []
         return Response.json({ arrivals: listed })
       }
       const body = await request.json().catch(() => null)
       requests.push({ path: url.pathname, body })
-      if (url.pathname === '/messages' && replyStatus === 'rejected' && body?.text !== 'ok - checking') {
-        return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
+      if (url.pathname === '/messages' && body?.text === 'Using $130.') {
+        if (replyStatus === 'rejected') return Response.json({ error: 'recipient_reply_required' }, { status: 409 })
+        if (replyStatus === 'unsupported' && body?.replyToMessageId) return Response.json({ error: 'unsupported' }, { status: 400 })
+        if (replyStatus === 'suppressed') return Response.json({ ok: true, delivered: false, suppressed: true })
       }
       return Response.json({ ok: true })
     },
@@ -249,8 +313,9 @@ test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves 
         call('reply', { text: 'Should not be sent.', reply_to_message_id: 'flagged' }, 'flagged'),
       ),
       ...(replyStatus === 'missing' ? [{ ...answer, content: [] }] : [
-        step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
+        step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third', superseded_message_ids: ['first', 'second'] }, 'reply')),
         { ...answer, content: [{ type: 'text' as const, text: 'Using $130.' }] },
+        ...(replyStatus === 'partial' || replyStatus === 'split' ? [step(call('resolve_superseded', { message_id: 'fourth', answered_by_message_id: 'third' }, 'bad-resolution'))] : []),
       ]),
     ] })
     let completed: Promise<unknown> | undefined
@@ -279,10 +344,18 @@ test.each(['delivered', 'rejected', 'missing'] as const)('signed push preserves 
     expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
       expect.objectContaining({ text: 'ok - checking', replyToMessageId: 'third' }),
       ...(replyStatus === 'missing' ? [] : [expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' })]),
+      ...(replyStatus === 'unsupported' ? [expect.not.objectContaining({ replyToMessageId: expect.anything() })] : []),
     ])
-    expect(requests).toContainEqual({ path: '/complete', body: replyStatus === 'delivered'
+    if (replyStatus === 'unsupported') {
+      const sends = requests.filter(({ path }) => path === '/messages').slice(1)
+      expect(sends.map(({ body }) => (body as { idempotencyKey?: string }).idempotencyKey)).toEqual([
+        expect.any(String), (sends[0]!.body as { idempotencyKey?: string }).idempotencyKey,
+      ])
+    }
+    const errors = { missing: 'progress_without_reply', partial: 'unanswered_inbound_messages', split: 'unanswered_inbound_messages', rejected: 'message_delivery_failed:recipient_reply_required' } as const
+    expect(requests).toContainEqual({ path: '/complete', body: replyStatus === 'delivered' || replyStatus === 'unsupported' || replyStatus === 'suppressed'
       ? { status: 'completed', consumedArrivals: [1] }
-      : { status: 'failed', error: replyStatus === 'missing' ? 'progress_without_reply' : 'message_delivery_failed:recipient_reply_required' } })
+      : { status: 'failed', error: errors[replyStatus], consumedArrivals: replyStatus === 'split' ? [1] : [] } })
     expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
   } finally {
     await transport.stop(true)
