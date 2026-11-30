@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { createOpenAI } from '@ai-sdk/openai'
+import { createErrandWorker } from '../src/errands'
 import { buildPrompt } from '../src/prompt'
 import { createPublicSearch } from '../src/research'
 import { createState } from '../src/state'
@@ -14,12 +15,14 @@ const model = provider.chat(modelId)
 const search = createPublicSearch(apiKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined)
 
 type Event = { path: string; text?: string; replyToMessageId?: string; messageId?: string; emoji?: string; status?: string; error?: string }
-type Run = (texts: string[], photo?: boolean) => Promise<Event[]>
+type Run = ((texts: string[], photo?: boolean) => Promise<Event[]>) & { errands?: () => Promise<void> }
 const signPhoto = Bun.file(new URL('./parking-sign.png', import.meta.url))
 const messages = (events: Event[], id?: string) => events.filter((event) => event.path === '/messages' && (!id || event.replyToMessageId === id))
 const isLink = (event: Event) => /^https?:\/\/\S+$/i.test(event.text ?? '')
 
-async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model) {
+async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model, errands = false) {
+  const only = process.env.INSTINCT_TEST_ONLY?.trim()
+  if (only && !name.includes(only)) return
   let events: Event[] = []
   let messageLabels = new Map<string, string>()
   const transcript: Event[][] = []
@@ -27,7 +30,7 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   const state = createState(':memory:', async ({ text }) => {
     reminders.push({ text })
     return { status: 'accepted' }
-  })
+  }, errands ? createErrandWorker(scenarioModel, buildPrompt('Instinct OSS').split('\n\n').slice(0, 2).join('\n\n'), search) : undefined)
   const transport = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(request) {
@@ -53,10 +56,10 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
     onTurn: createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS'), state.tools, async (query, signal, domain) => {
       events.push({ path: 'public-search' })
       return search(query, signal, domain)
-    }, { photoInput: true }),
+    }, { photoInput: true, history: state.history, errands: state.errands }),
   })
   try {
-    await runCase(async (texts, photo) => {
+    const run: Run = async (texts, photo) => {
       events = []
       transcript.push(events)
       messageLabels = new Map(texts.map((_, i) => [`msg_${randomUUID().slice(0, 12)}`, `m${i + 1}`]))
@@ -88,7 +91,9 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
       await state.deliverDue(Date.now() + 10 * 60_000)
       await state.deliverDue(Date.now() + 10 * 60_000)
       return events
-    }, reminders)
+    }
+    run.errands = () => state.runErrands()
+    await runCase(run, reminders)
     console.log(JSON.stringify({ name, passed: true, transcript, reminders }))
   } catch (error) {
     process.exitCode = 1
@@ -187,4 +192,20 @@ await Promise.all([
     assert.match(reply[0]?.text ?? '', /^6(?::00)?\s*p\.?m\.?[.!]?$/i)
     assert.ok(!events.some(({ path }) => path === 'public-search'))
   }, provider.chat(process.env.INSTINCT_TEST_PHOTO_MODEL?.trim() || modelId)),
+  scenario('long comparison runs in the background while a quick question is answered', async (run, texted) => {
+    const started = await run(['compare the free plans of Linear, Asana and Trello from their pricing pages and tell me which one fits a 5 person team'])
+    assert.deepEqual(started.filter(({ path }) => path === '/actions').map(({ emoji, messageId }) => [emoji, messageId]), [['🔍', 'm1']])
+    assert.equal(messages(started).length, 0)
+    assert.equal(texted.length, 0)
+    const quick = await run(["what's 17% of 240? just the number"])
+    assert.deepEqual(messages(quick, 'm1').map(({ text }) => text), ['40.8'])
+    await run.errands!()
+    const bubbles = texted.filter(({ text }) => !/^https?:\/\/\S+$/.test(text))
+    assert.ok(bubbles.length >= 1 && bubbles.length <= 4)
+    assert.match(texted.map(({ text }) => text).join(' '), /linear|asana|trello/i)
+    for (const { text } of bubbles) assert.doesNotMatch(text, /—|\*\*|https?:|great question|let me know if/i)
+    const recall = messages(await run(['which one did you pick again? one word']), 'm1')
+    assert.equal(recall.length, 1)
+    assert.match(recall[0]?.text ?? '', /linear|asana|trello/i)
+  }, model, true),
 ])

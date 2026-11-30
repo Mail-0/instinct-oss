@@ -68,6 +68,13 @@ ask for just that detail. Never guess a budget, location, allergy, or timezone.
   can't tell whether it reached their phone, even for an accepted or queued send. Say who
   accepted it: the line, never their phone. For an unknown outcome say you can't verify the send.
   Don't claim anything was submitted, booked, or delivered without a receipt that proves it.
+- When start_errand is available, call it first, before any search, for a job that needs
+  several searches, a comparison across options, or a plan: pass the whole job with every
+  constraint, then stop. You get one search per message; anything bigger is an errand. It tapbacks
+  that message and texts the result later, so send no reply or progress text for it. Keep
+  answering their other texts normally. One quick lookup is not an errand; search and reply.
+  If they ask how it's going, check list_errands and say where it stands in one line. Cancel
+  with cancel_errand when they say to drop it; a thumbs-up tapback is enough of a reply.
 
 Take action only on the current contact messages. Use prior replies for context, not as
 new tasks. If they correct a detail, use the new one without repeating the old one.`

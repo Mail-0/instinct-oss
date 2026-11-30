@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
-import { createHash } from 'node:crypto'
-import { tool } from 'ai'
+import { createHash, randomUUID } from 'node:crypto'
+import { tool, type ModelMessage } from 'ai'
+import type { Errand, RunErrand } from './errands'
 import { z } from 'zod'
 
 type Reminder = { id: string; sender: string; due: number; text: string; note: string | null }
@@ -12,9 +13,9 @@ type SendOutcome = {
   conversationId?: string
   retryAfterMs?: number
 }
-type SendReminder = (reminder: Reminder) => Promise<SendOutcome>
+type SendReminder = (message: Pick<Reminder, 'id' | 'sender' | 'text'>) => Promise<SendOutcome>
 
-export function createState(path: string, sendReminder?: SendReminder) {
+export function createState(path: string, sendReminder?: SendReminder, runErrand?: RunErrand) {
   const db = new Database(path, { create: true, strict: true })
   db.exec(`
     CREATE TABLE IF NOT EXISTS notes (
@@ -30,6 +31,13 @@ export function createState(path: string, sendReminder?: SendReminder) {
       outcome TEXT NOT NULL, code TEXT, operation_id TEXT, message_id TEXT, conversation_id TEXT
     );
     CREATE INDEX IF NOT EXISTS reminder_receipts_sender ON reminder_receipts(sender, at);
+    CREATE TABLE IF NOT EXISTS errands (
+      id TEXT PRIMARY KEY, sender TEXT NOT NULL, request TEXT NOT NULL, status TEXT NOT NULL,
+      result TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS errands_status ON errands(status, created);
+    CREATE INDEX IF NOT EXISTS errands_sender ON errands(sender, created);
+    CREATE TABLE IF NOT EXISTS history (sender TEXT PRIMARY KEY, messages TEXT NOT NULL, updated INTEGER NOT NULL);
   `)
   const noteKey = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,59}$/)
   const page = z.object({ offset: z.number().int().nonnegative().optional() })
@@ -53,6 +61,37 @@ export function createState(path: string, sendReminder?: SendReminder) {
     db.run('DELETE FROM reminder_receipts WHERE sender = ? AND at < ?', [reminder.sender, now - 30 * 24 * 60 * 60 * 1000])
   })
   let running = false
+  let working: { id: string; abort: AbortController } | undefined
+  const errandsEnabled = Boolean(sendReminder && runErrand)
+  // An errand interrupted by a restart runs again from the start.
+  db.run("UPDATE errands SET status = 'queued' WHERE status = 'running'")
+  const loadHistory = (sender: string): ModelMessage[] => {
+    const row = db.query<{ messages: string }, [string, number]>('SELECT messages FROM history WHERE sender = ? AND updated >= ?')
+      .get(sender, Date.now() - 7 * 24 * 60 * 60 * 1000)
+    try {
+      return row ? JSON.parse(row.messages) as ModelMessage[] : []
+    } catch {
+      return []
+    }
+  }
+  const saveHistory = (sender: string, messages: ModelMessage[]) => {
+    const text = messages.flatMap((message): ModelMessage[] => {
+      if (message.role !== 'user' && message.role !== 'assistant') return []
+      const content = typeof message.content === 'string' ? message.content
+        : message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n')
+      return content ? [{ role: message.role, content }] : []
+    }).slice(-24)
+    db.run('INSERT INTO history VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET messages = excluded.messages, updated = excluded.updated',
+      [sender, JSON.stringify(text), Date.now()])
+  }
+  const startErrand = (sender: string, request: string) => {
+    const active = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM errands WHERE sender = ? AND status IN ('queued', 'running')").get(sender)!.n
+    if (active >= 3) return { started: false as const, reason: 'Three errands are already running. Finish or cancel one first.' }
+    const id = randomUUID()
+    const now = Date.now()
+    db.run("INSERT INTO errands VALUES (?, ?, ?, 'queued', NULL, ?, ?)", [id, sender, request, now, now])
+    return { started: true as const, id }
+  }
 
   return {
     tools(sender: string) {
@@ -115,6 +154,53 @@ export function createState(path: string, sendReminder?: SendReminder) {
             ).changes }),
           }),
         } : {}),
+        ...(errandsEnabled ? {
+          list_errands: tool({
+            description: 'List this contact\'s ten most recent background errands with status (queued, running, done, failed, cancelled) and the result that was texted.',
+            inputSchema: z.object({}),
+            execute: () => db.query('SELECT id, request, status, result, created, updated FROM errands WHERE sender = ? ORDER BY created DESC LIMIT 10').all(sender),
+          }),
+          cancel_errand: tool({
+            description: 'Cancel one queued or running background errand by ID. Use list_errands first.',
+            inputSchema: z.object({ id: z.string() }),
+            execute: ({ id }) => {
+              const cancelled = db.run("UPDATE errands SET status = 'cancelled', updated = ? WHERE sender = ? AND id = ? AND status IN ('queued', 'running')",
+                [Date.now(), sender, id]).changes > 0
+              if (cancelled && working?.id === id) working.abort.abort()
+              return { cancelled }
+            },
+          }),
+        } : {}),
+      }
+    },
+    history: { load: loadHistory, save: saveHistory },
+    errands: errandsEnabled ? { start: startErrand } : undefined,
+    async runErrands(now = Date.now()) {
+      if (!sendReminder || !runErrand || working) return
+      const errand = db.query<Errand, []>("SELECT id, sender, request FROM errands WHERE status = 'queued' ORDER BY created LIMIT 1").get()
+      if (!errand) return
+      const abort = new AbortController()
+      working = { id: errand.id, abort }
+      db.run("UPDATE errands SET status = 'running', updated = ? WHERE id = ?", [now, errand.id])
+      const isLive = () => db.query<{ status: string }, [string]>('SELECT status FROM errands WHERE id = ?').get(errand.id)?.status === 'running'
+      try {
+        const bubbles = await runErrand(errand, AbortSignal.any([abort.signal, AbortSignal.timeout(10 * 60_000)])).catch(() => [] as string[])
+        if (!isLive()) return
+        const failed = bubbles.length === 0
+        const texts = failed ? ["couldn't finish this one: " + errand.request.slice(0, 120)] : bubbles
+        const outcomes: SendOutcome['status'][] = []
+        for (const [i, text] of texts.entries()) {
+          const outcome = await sendReminder({ id: 'errand-' + errand.id + '-' + i, sender: errand.sender, text })
+            .catch((): SendOutcome => ({ status: 'delivery_unknown', code: 'transport_error' }))
+          outcomes.push(outcome.status)
+          if (outcome.status === 'failed' || outcome.status === 'retry') break
+        }
+        db.run('UPDATE errands SET status = ?, result = ?, updated = ? WHERE id = ?',
+          [failed ? 'failed' : 'done', JSON.stringify({ texts, send: outcomes }), Date.now(), errand.id])
+        saveHistory(errand.sender, [...loadHistory(errand.sender), { role: 'assistant', content: texts.join('\n') }])
+        db.run('DELETE FROM errands WHERE sender = ? AND created < ?', [errand.sender, Date.now() - 30 * 24 * 60 * 60 * 1000])
+      } finally {
+        working = undefined
       }
     },
     async deliverDue(now = Date.now()) {
