@@ -1,58 +1,62 @@
 import { createHash } from 'node:crypto'
 import type { KeikiTurnContext } from '@onkeiki/ai-sdk'
-import { generateText, isStepCount, tool, type LanguageModel } from 'ai'
+import { generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
-
-const lookupTools = ['codemode_types', 'codemode_run']
-const errandTools = [
-  ...lookupTools,
-  'web_search', 'scrape_page', 'browse', 'browser_handoff',
-  'create_loop', 'list_loops', 'update_loop', 'delete_loop',
-]
 
 function key(kind: string, ...parts: string[]) {
   return `${kind}:${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`
 }
 
-function deliveryTools({ turn, client, abortSignal }: KeikiTurnContext, canReact: boolean) {
-  const targets = new Set(turn.messages.flatMap((message) => {
-    const id = message.messageId
-    if (!id || 'notice' in message || message.silent || message.screening?.flagged) return []
-    const prefix = `[Message; message_id=${id}`
-    return message.content?.startsWith(prefix + ']') || message.content?.startsWith(prefix + ';') ? [id] : []
-  }))
+type Inbound = KeikiTurnContext['turn']['messages'][number]
+
+function isContactMessage(message: Inbound) {
+  return !message.silent && !('notice' in message && message.notice)
+}
+
+function deliveryTools({ client, abortSignal }: KeikiTurnContext, transcript: ModelMessage[]) {
+  const targets = new Set<string>()
   const reacted = new Set<string>()
-  let answered = false
+  const sent = new Set<string>()
   let failed: string | undefined
   const canSend = () => !abortSignal.aborted && !failed
 
-  async function send(text: string, target?: string, progress = false) {
+  async function send(text: string, target?: string) {
     if (!canSend()) return { sent: false }
     const result = await client.message(text, {
       idempotencyKey: key('reply', target ?? '', text),
       replyToMessageId: target,
     })
     if (!result.ok) failed = result.code
-    else if (!progress) answered = true
+    else {
+      sent.add(text)
+      transcript.push({ role: 'assistant', content: text })
+    }
     return { sent: result.ok }
   }
 
   return {
+    addTargets(messages: readonly Inbound[]) {
+      for (const message of messages) {
+        if (!isContactMessage(message) || message.screening?.flagged || !message.messageId) continue
+        const prefix = `[Message; message_id=${message.messageId}`
+        if (message.content?.startsWith(prefix + ']') || message.content?.startsWith(prefix + ';')) {
+          targets.add(message.messageId)
+        }
+      }
+    },
     tools: {
       reply: tool({
         description: 'Send one text bubble. Thread it to the current inbound message it answers, if given.',
         inputSchema: z.object({
           text: z.string().trim().min(1).max(1200),
           reply_to_message_id: z.string().optional(),
-          progress: z.boolean().optional().describe('True for an update before work, not a final answer.'),
         }),
-        execute: ({ text, reply_to_message_id: target, progress }) => {
+        execute: ({ text, reply_to_message_id: target }) => {
           if (target && !targets.has(target)) return { sent: false, reason: 'Not a current inbound message. Omit the target to reply normally.' }
-          return send(text, target, progress)
+          return send(text, target)
         },
       }),
-      ...(canReact && !turn.quietLoop && targets.size ? {
-        react_to_message: tool({
+      react_to_message: tool({
           description: 'React once to a current inbound message. For a slow task, react before using research tools.',
           inputSchema: z.object({
             message_id: z.string(),
@@ -68,37 +72,64 @@ function deliveryTools({ turn, client, abortSignal }: KeikiTurnContext, canReact
             if (!result.ok && result.code === 'recipient_reply_required') failed = result.code
             return { sent: result.ok }
           },
-        }),
-      } : {}),
+      }),
     },
     async finish(text: string) {
-      if (!answered && text && !turn.quietLoop) await send(text)
+      if (text && !sent.has(text)) await send(text)
       if (failed) throw new Error(`message_delivery_failed:${failed}`)
     },
   }
 }
 
-export function createInstinctTurn(model: LanguageModel, allowedSenders: ReadonlySet<string>) {
+export function createInstinctTurn(
+  model: LanguageModel,
+  allowedSenders: ReadonlySet<string>,
+  instructions: string,
+  localTools: (sender: string) => ToolSet = () => ({}),
+) {
+  const history = new Map<string, { messages: ModelMessage[]; updated: number }>()
   return async (ctx: KeikiTurnContext) => {
-    const { turn, instructions, messages, abortSignal, prepareStep } = ctx
-    if (turn.heldBack || turn.silent || turn.channel.channel !== 'sms' || turn.channel.channelId
+    const { turn, abortSignal, client } = ctx
+    if (turn.heldBack || turn.silent || turn.quietLoop || turn.channel.channel !== 'sms' || turn.channel.channelId
       || turn.channel.isDirect === false || !allowedSenders.has(turn.conversationId)) return
 
-    const available = await ctx.tools()
-    const delivery = deliveryTools(ctx, Boolean(available.react_to_message))
-    const enabled = turn.quietLoop ? lookupTools : errandTools
-    const result = await generateText({
-      model,
-      instructions,
-      messages,
-      tools: {
-        ...Object.fromEntries(enabled.flatMap((name) => available[name] ? [[name, available[name]]] : [])),
-        ...delivery.tools,
-      },
-      stopWhen: isStepCount(14),
-      prepareStep,
-      abortSignal,
-    })
-    await delivery.finish(result.text.trim())
+    const current = ctx.messages.slice(turn.history.length).filter((_, i) => isContactMessage(turn.messages[i]!))
+    if (!current.length) return
+    for (const [sender, entry] of history) {
+      if (Date.now() - entry.updated >= 30 * 60_000) history.delete(sender)
+    }
+    const transcript = [...(history.get(turn.conversationId)?.messages ?? []), ...current]
+    const delivery = deliveryTools(ctx, transcript)
+    delivery.addTargets(turn.messages)
+    const arrivals = client.arrivals
+    // The SDK uses this same client when it pulls and acknowledges mid-turn arrivals.
+    client.arrivals = async (input) => {
+      const result = await arrivals(input)
+      if (result.ok) {
+        for (const batch of result.data) delivery.addTargets(batch.messages)
+      }
+      return result
+    }
+    try {
+      const result = await generateText({
+        model,
+        instructions: `${instructions}\nCurrent UTC time: ${new Date().toISOString()}.`,
+        messages: [...transcript],
+        tools: { ...localTools(turn.conversationId), ...delivery.tools },
+        providerOptions: { openai: { store: false } },
+        stopWhen: isStepCount(14),
+        async prepareStep(options) {
+          const prepared = await ctx.prepareStep(options)
+          if (!prepared?.messages) return {}
+          transcript.push(...prepared.messages.slice(options.messages.length))
+          return { messages: prepared.messages }
+        },
+        abortSignal,
+      })
+      await delivery.finish(result.text.trim())
+    } finally {
+      client.arrivals = arrivals
+      history.set(turn.conversationId, { messages: transcript.slice(-24), updated: Date.now() })
+    }
   }
 }

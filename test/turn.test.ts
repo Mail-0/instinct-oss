@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
+import { createHmac } from 'node:crypto'
 import { createKeikiHandler, type KeikiTurnContext } from '@onkeiki/ai-sdk'
-import { tool } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
-import { z } from 'zod'
 import { createInstinctTurn } from '../src/turn'
 
 const allowed = '+12025550123'
+const instructions = 'Local test instructions.'
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
   outputTokens: { total: 1, text: 1, reasoning: 0 },
@@ -28,6 +28,10 @@ function step(...content: ReturnType<typeof call>[]) {
 function fixture(overrides: Partial<KeikiTurnContext['turn']> = {}) {
   const delivered: Array<{ text: string; replyToMessageId?: string; idempotencyKey: string }> = []
   const actions: unknown[] = []
+  const initial = [
+    { text: 'Find a train.', content: '[Message; message_id=first]\nFind a train.', messageId: 'first' },
+    { text: 'What is 17% of 240?', content: '[Message; message_id=second]\nWhat is 17% of 240?', messageId: 'second' },
+  ]
   const ctx = {
     turn: {
       type: 'keiki.turn',
@@ -39,10 +43,7 @@ function fixture(overrides: Partial<KeikiTurnContext['turn']> = {}) {
       heldBack: false,
       silent: false,
       quietLoop: false,
-      messages: [
-        { text: 'Find a train.', content: '[Message; message_id=first]\nFind a train.', messageId: 'first' },
-        { text: 'What is 17% of 240?', content: '[Message; message_id=second]\nWhat is 17% of 240?', messageId: 'second' },
-      ],
+      messages: initial,
       history: [],
       context: {},
       instructions: 'Test instructions.',
@@ -51,13 +52,13 @@ function fixture(overrides: Partial<KeikiTurnContext['turn']> = {}) {
       ...overrides,
     },
     instructions: 'Test instructions.',
-    messages: [{ role: 'user', content: 'Test question.' }],
+    messages: [
+      ...(overrides.history ?? []).map(({ role, content }) => ({ role, content })),
+      ...(overrides.messages ?? initial).map(({ content, text }) => ({ role: 'user' as const, content: content ?? text })),
+    ],
     abortSignal: AbortSignal.timeout(2000),
     prepareStep: () => ({}),
-    tools: async () => {
-      const stub = tool({ inputSchema: z.object({}), execute: () => ({}) })
-      return { react_to_message: stub, browse: stub, create_loop: stub, wallet_purchase: stub }
-    },
+    tools: async () => { throw new Error('Should not call Keiki-hosted tools') },
     client: {
       message: async (text, options) => {
         delivered.push({ text, ...options })
@@ -80,9 +81,9 @@ test('uses one native tapback and anchors separate answer and source bubbles', a
     step(call('reply', { text: 'Take the 5:42.', reply_to_message_id: 'first' }, 'train')),
     step(call('reply', { text: 'https://example.org/train', reply_to_message_id: 'first' }, 'link')),
     step(call('reply', { text: '40.8', reply_to_message_id: 'second' }, 'math')),
-    answer,
+    { ...answer, content: [{ type: 'text', text: '40.8' }] },
   ] })
-  await createInstinctTurn(model, new Set([allowed]))(state.ctx)
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
 
   expect(state.actions).toEqual([{ action: 'react', messageId: 'first', emoji: '🔍' }])
   expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
@@ -92,26 +93,38 @@ test('uses one native tapback and anchors separate answer and source bubbles', a
   expect(model.doGenerateCalls[0]?.tools).not.toContainEqual(expect.objectContaining({ name: 'wallet_purchase' }))
 })
 
-test('an untrusted target never receives a native reply, and a progress bubble does not swallow the answer', async () => {
+test('an untrusted target is rejected and a distinct final answer is delivered', async () => {
   const state = fixture()
   const model = new MockLanguageModelV4({ doGenerate: [
     step(call('reply', { text: 'in the wrong place', reply_to_message_id: 'guessed' }, 'invalid')),
-    step(call('reply', { text: 'Checking now.', reply_to_message_id: 'first', progress: true }, 'progress')),
+    step(call('reply', { text: 'Take the 5:42.', reply_to_message_id: 'first' }, 'train')),
     answer,
   ] })
-  await createInstinctTurn(model, new Set([allowed]))(state.ctx)
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
   expect(state.delivered.map(({ text, replyToMessageId }) => [text, replyToMessageId])).toEqual([
-    ['Checking now.', 'first'], ['Direct answer.', undefined],
+    ['Take the 5:42.', 'first'], ['Direct answer.', undefined],
   ])
 })
 
-test('a quiet reminder cannot browse, react or send unrequested final text', async () => {
+test('a Keiki-managed loop is ignored entirely', async () => {
   const model = new MockLanguageModelV4({ doGenerate: answer })
   const state = fixture({ quietLoop: true })
-  await createInstinctTurn(model, new Set([allowed]))(state.ctx)
-  expect(model.doGenerateCalls[0]?.tools?.map(({ name }) => name)).toEqual(['reply'])
+  await createInstinctTurn(model, new Set([allowed]), instructions)(state.ctx)
+  expect(model.doGenerateCalls).toBeEmpty()
   expect(state.delivered).toBeEmpty()
   expect(state.actions).toBeEmpty()
+})
+
+test('subsequent turns reuse local context only for the same approved sender', async () => {
+  const other = '+12025550124'
+  const model = new MockLanguageModelV4({ doGenerate: answer })
+  const runTurn = createInstinctTurn(model, new Set([allowed, other]), instructions)
+  const message = (text: string) => ({ text })
+  await runTurn(fixture({ messages: [message('I prefer an aisle seat.')] }).ctx)
+  await runTurn(fixture({ messages: [message('Which seat?')] }).ctx)
+  await runTurn(fixture({ conversationId: other, messages: [message('Which seat?')] }).ctx)
+  expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('I prefer an aisle seat.')
+  expect(JSON.stringify(model.doGenerateCalls[2]?.prompt)).not.toContain('I prefer an aisle seat.')
 })
 
 test.each([
@@ -121,7 +134,7 @@ test.each([
 ])('a blocked conversation does not list tools or call the model: %j', async (overrides) => {
   const state = fixture(overrides)
   const model = new MockLanguageModelV4()
-  await createInstinctTurn(model, new Set([allowed]))({
+  await createInstinctTurn(model, new Set([allowed]), instructions)({
     ...state.ctx,
     tools: async () => { throw new Error('blocked conversations must not call tools') },
   })
@@ -131,11 +144,80 @@ test.each([
 
 test('the Keiki SDK rejects an unsigned dispatch before it can start a turn', async () => {
   const model = new MockLanguageModelV4()
-  const handler = createKeikiHandler({ signingSecret: 'fixture-secret', onTurn: createInstinctTurn(model, new Set([allowed])) })
+  const handler = createKeikiHandler({ signingSecret: 'fixture-secret', onTurn: createInstinctTurn(model, new Set([allowed]), instructions) })
   const response = await handler(new Request('https://example.org/keiki/turn', {
     method: 'POST',
     body: JSON.stringify(fixture().ctx.turn),
   }))
   expect(response.status).toBe(401)
   expect(model.doGenerateCalls).toHaveLength(0)
+})
+
+test('signed push consumes a mid-turn correction and threads its reply and tapback', async () => {
+  const requests: { path: string; body: unknown }[] = []
+  const arrival = { sequence: 1, messages: [
+    { text: 'Actually cap it at $130.', content: '[Message; message_id=third]\nActually cap it at $130.', messageId: 'third' },
+    { text: 'screened', content: '[Message; message_id=flagged]\nscreened', messageId: 'flagged', screening: { flagged: true } },
+  ] }
+  let pulls = 0
+  const transport = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === '/arrivals') {
+        const listed = ++pulls === 2 && url.searchParams.get('after') === '0' ? [arrival] : []
+        return Response.json({ arrivals: listed })
+      }
+      const body = await request.json().catch(() => null)
+      requests.push({ path: url.pathname, body })
+      return Response.json({ ok: true })
+    },
+  })
+  try {
+    const { ctx } = fixture({
+      keiki: { apiBase: transport.url.origin, mcpUrl: new URL('/unused-mcp', transport.url).href, turnUrl: transport.url.origin },
+      history: [{ role: 'assistant', content: 'Not local history.' }],
+    })
+    const model = new MockLanguageModelV4({ doGenerate: [
+      step(call('react_to_message', { message_id: 'first', emoji: '🔍' }, 'start')),
+      step(
+        call('react_to_message', { message_id: 'third', emoji: '👀' }, 'correction'),
+        call('reply', { text: 'Should not be sent.', reply_to_message_id: 'flagged' }, 'flagged'),
+      ),
+      step(call('reply', { text: 'Using $130.', reply_to_message_id: 'third' }, 'reply')),
+      { ...answer, content: [{ type: 'text', text: 'Using $130.' }] },
+    ] })
+    let completed: Promise<unknown> | undefined
+    const secret = 'fixture-secret'
+    const handler = createKeikiHandler({
+      signingSecret: secret,
+      waitUntil: (run) => { completed = run },
+      onTurn: createInstinctTurn(model, new Set([allowed]), instructions),
+    })
+    const body = JSON.stringify(ctx.turn)
+    const stamp = Math.floor(Date.now() / 1000)
+    const signature = createHmac('sha256', secret).update(`${stamp}.${body}`).digest('hex')
+    const response = await handler(new Request('https://example.org/keiki/turn', {
+      method: 'POST',
+      headers: { 'Keiki-Signature': `t=${stamp},v1=${signature}` },
+      body,
+    }))
+    expect(response.status).toBe(202)
+    expect(completed).toBeDefined()
+    await completed
+    expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('Actually cap it at $130.')
+    expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).not.toContain('Not local history.')
+    expect(requests.filter(({ path }) => path === '/actions').map(({ body }) => body)).toEqual([
+      expect.objectContaining({ action: 'react', messageId: 'first', emoji: '🔍' }),
+      expect.objectContaining({ action: 'react', messageId: 'third', emoji: '👀' }),
+    ])
+    expect(requests.filter(({ path }) => path === '/messages').map(({ body }) => body)).toEqual([
+      expect.objectContaining({ text: 'Using $130.', replyToMessageId: 'third' }),
+    ])
+    expect(requests).toContainEqual({ path: '/complete', body: { status: 'completed', consumedArrivals: [1] } })
+    expect(requests.map(({ path }) => path)).not.toContain('/unused-mcp')
+  } finally {
+    await transport.stop(true)
+  }
 })

@@ -18,10 +18,8 @@ async function runSync(env: Record<string, string> = {}) {
   return { exitCode, stdout, stderr }
 }
 
-test.each([
-  [undefined, { harness: 'flue' }],
-  ['https://assistant.example.com/keiki/turn', { harness: 'external', harness_config: { mode: 'push', dispatchUrl: 'https://assistant.example.com/keiki/turn' } }],
-] as const)('sync deploys the assistant for endpoint %s', async (dispatchUrl, harness) => {
+test('sync configures only the external iMessage transport', async () => {
+  const dispatchUrl = 'https://assistant.example.com/keiki/turn'
   const requests: unknown[] = []
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -44,7 +42,7 @@ test.each([
       KEIKI_PLATFORM_URL: server.url.origin,
       KEIKI_SIGNING_SECRET: 'signing-fixture',
       OPENAI_API_KEY: 'provider-fixture',
-      ...(dispatchUrl ? { KEIKI_DISPATCH_URL: dispatchUrl } : {}),
+      KEIKI_DISPATCH_URL: dispatchUrl,
     })
     expect(result.stderr).toBeEmpty()
     expect(result.exitCode).toBe(0)
@@ -54,25 +52,27 @@ test.each([
       method: 'POST',
       auth: 'Bearer test-fixture',
       body: {
-        ...harness,
+        harness: 'external',
+        harness_config: { mode: 'push', dispatchUrl },
         name: 'Errand Test',
         execution_mode: 'platform',
         model: 'keiki:auto',
-        system_prompt: expect.stringContaining('You are Errand Test'),
-        features: { browser: true, loops: true, scrape: true, guards: true, promptGuard: true, sandbox: false },
-        capabilities: [{ slug: 'instinct', version: '1.0.0' }],
+        history_limit: 0,
+        features: { browser: false, loops: false, scrape: false, memory: false, mcp: false, sandbox: false },
+        capabilities: [],
         tools: [],
       },
     })
     expect(JSON.stringify(requests[0])).not.toContain('signing-fixture')
     expect(JSON.stringify(requests[0])).not.toContain('provider-fixture')
+    expect(JSON.stringify(requests[0])).not.toContain('quietly funny friend')
   } finally {
     await server.stop(true)
   }
 })
 
-test('sync rejects a non-HTTPS external endpoint without deploying', async () => {
-  const result = await runSync({ KEIKI_API_KEY: 'test-fixture', KEIKI_DISPATCH_URL: 'http://localhost/keiki/turn' })
+test.each(['', 'http://localhost/keiki/turn'])('sync rejects a missing or non-HTTPS endpoint: %s', async (endpoint) => {
+  const result = await runSync({ KEIKI_API_KEY: 'test-fixture', KEIKI_DISPATCH_URL: endpoint })
   expect(result.exitCode).toBe(1)
   expect(result.stderr).toContain('KEIKI_DISPATCH_URL')
 })
@@ -92,6 +92,7 @@ test('rejected sync does not report success', async () => {
   try {
     const result = await runSync({
       KEIKI_API_KEY: 'test-fixture',
+      KEIKI_DISPATCH_URL: 'https://assistant.example.com/keiki/turn',
       KEIKI_PLATFORM_URL: server.url.origin,
     })
     expect(result.exitCode).toBe(1)
