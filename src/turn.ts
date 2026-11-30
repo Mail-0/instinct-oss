@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createKeikiHandler, type CreateKeikiHandlerOptions, type KeikiTurnContext } from '@onkeiki/ai-sdk'
 import { createTurnClient, signTurnAuth } from '@onkeiki/channels'
+import { keikiActions } from './actions'
 import { APICallError, generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { createPhotoInput, fetchPhoto } from './photos'
@@ -377,6 +378,8 @@ export function createInstinctTurn(
   search?: SearchPublicWeb,
   options: {
     photoInput?: boolean
+    /** Give the model the tools of the abilities enabled on the Keiki agent. */
+    keikiActions?: boolean
     history?: { load(sender: string): ModelMessage[]; save(sender: string, messages: ModelMessage[]): void }
     errands?: { start(sender: string, request: string): { started: boolean; id?: string; reason?: string } }
   } = {},
@@ -463,10 +466,11 @@ export function createInstinctTurn(
           },
         }),
       } : {}
+      const remoteTools = options.keikiActions ? keikiActions(await ctx.tools().catch(() => ({})), () => transcript) : {}
       const result = await generate({
         ...settings,
         messages: [...earlier, ...initial],
-        tools: { ...localTools(turn.conversationId), ...delivery.tools, ...errandTools },
+        tools: { ...remoteTools, ...localTools(turn.conversationId), ...delivery.tools, ...errandTools },
         stopWhen: isStepCount(14),
         async prepareStep(options) {
           latestArrivals = []
@@ -489,7 +493,7 @@ export function createInstinctTurn(
           tools: { reply: delivery.tools.reply, ...delivery.repairTools },
           toolChoice: 'required',
           stopWhen: isStepCount(missing.length),
-        })
+        }).catch(() => undefined) // finish() reports what is still unanswered
       }
       await delivery.finish()
     } finally {

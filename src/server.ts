@@ -28,7 +28,8 @@ const statePath = process.env.INSTINCT_STATE_PATH?.trim() || 'data/instinct.sqli
 process.umask(0o077)
 mkdirSync(dirname(statePath), { recursive: true })
 const modelId = process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'
-const voice = buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS')
+const keikiActions = process.env.INSTINCT_ENABLE_KEIKI_ACTIONS === '1'
+const voice = buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS', { actions: keikiActions })
 const search = createPublicSearch(openAIKey, modelId, baseURL)
 const state = createState(
   statePath,
@@ -43,7 +44,8 @@ const handler = createInstinctHandler({
     voice,
     state.tools,
     search,
-    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1', history: state.history, errands: state.errands },
+    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1',
+    keikiActions, history: state.history, errands: state.errands },
   ),
 })
 

@@ -1,0 +1,44 @@
+import { expect, test } from 'bun:test'
+import { tool, type ModelMessage, type ToolSet } from 'ai'
+import { z } from 'zod'
+import { approvedToSpend, keikiActions } from '../src/actions'
+
+const quote: ModelMessage[] = [
+  { role: 'user', content: 'order peonies for mom under $70' },
+  { role: 'assistant', content: 'Peonies from Farmgirl, $64 delivered Sat. Send it?' },
+]
+
+test('spending needs a quoted price and a plain yes in the newest message', () => {
+  expect(approvedToSpend([...quote, { role: 'user', content: 'yes' }])).toBe(true)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'Go ahead!' }])).toBe(true)
+  expect(approvedToSpend(quote.slice(0, 1))).toBe(false)
+  expect(approvedToSpend(quote)).toBe(false)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'yes but make it tulips' }])).toBe(false)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'ok wait' }])).toBe(false)
+  expect(approvedToSpend([{ role: 'user', content: 'buy it' }, { role: 'assistant', content: 'Which one?' }, { role: 'user', content: 'yes' }])).toBe(false)
+  expect(approvedToSpend([...quote, { role: 'user', content: 'yes' }, { role: 'user', content: 'what time is it' }])).toBe(false)
+})
+
+test('keiki actions drop messaging tools and hold checkout until approval', async () => {
+  const calls: unknown[] = []
+  const run = (name: string) => tool({
+    inputSchema: z.object({ ask: z.string().optional(), confirm: z.string().optional() }),
+    execute: async (input) => { calls.push([name, input]); return { ok: true } },
+  })
+  const remote: ToolSet = { reply: run('reply'), react_to_message: run('react'), opencommerce_buy: run('buy'), wallet_authorize_purchase: run('authorize'), browse: run('browse') }
+  let transcript = quote
+  const actions = keikiActions(remote, () => transcript)
+  expect(Object.keys(actions).sort()).toEqual(['browse', 'opencommerce_buy', 'wallet_authorize_purchase'])
+  const call = (name: string, input: object) => actions[name]!.execute!(input as never, { toolCallId: 't', messages: [] } as never)
+
+  expect(await call('opencommerce_buy', { ask: 'peonies' })).toEqual({ ok: true })
+  expect(await call('browse', { ask: 'x' })).toEqual({ ok: true })
+  expect(await call('opencommerce_buy', { confirm: 'hash' })).toHaveProperty('error')
+  expect(await call('wallet_authorize_purchase', {})).toHaveProperty('error')
+  expect(calls).toHaveLength(2)
+
+  transcript = [...quote, { role: 'user', content: 'yes' }]
+  expect(await call('opencommerce_buy', { confirm: 'hash' })).toEqual({ ok: true })
+  expect(await call('wallet_authorize_purchase', {})).toEqual({ ok: true })
+  expect(calls).toHaveLength(4)
+})
