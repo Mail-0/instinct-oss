@@ -34,6 +34,11 @@ test('spending needs a quoted price and a plain yes in the newest message', () =
   const requoted: ModelMessage[] = [...quote, { role: 'user', content: 'yes' }, { role: 'assistant', content: 'The price went up to $68 delivered Sat. Still want it?' },
     { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"confirm":"h1"},"output":{"status":"error","reason":"cart changed"}}' }]
   expect(approvedToSpend([...requoted, { role: 'user', content: 'yes' }])).toBe(true)
+  // The same failure reported without asking again is not a quote, whatever order the result's fields come in.
+  const reported: ModelMessage[] = [...quote, { role: 'user', content: 'yes' }, { role: 'assistant', content: 'The $64 order did not go through, the shop is out of peonies.' },
+    { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"confirm":"h1"},"output":{"reason":"sold out","status":"unavailable"}}' }]
+  expect(approvedToSpend([...reported, { role: 'user', content: 'thanks' }])).toBe(false)
+  expect(approvedToSpend([...reported.slice(0, 3), { role: 'assistant', content: 'Tulips are $58 delivered Sat. Want those?' }, reported[3]!, { role: 'user', content: 'yes' }])).toBe(true)
 })
 
 test('keiki actions drop messaging tools and hold checkout until approval', async () => {
