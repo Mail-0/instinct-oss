@@ -53,8 +53,10 @@ test('a cancelled errand sends nothing and a failed one says so', async () => {
     state.errands!.start(sender, 'job the model cannot finish')
     await state.runErrands()
     expect(sent).toEqual(["couldn't finish this one: job the model cannot finish"])
-    const rows = await tools.list_errands!.execute!({}, options) as { status: string }[]
+    const rows = await tools.list_errands!.execute!({}, options) as { status: string; result: string | null }[]
     expect(rows.map(({ status }) => status).sort()).toEqual(['cancelled', 'failed'])
+    // Kept with the result, so a restart cannot turn the failure into a finished errand.
+    expect(JSON.parse(rows.find(({ status }) => status === 'failed')!.result!).failed).toBe(true)
   } finally {
     state.close()
   }

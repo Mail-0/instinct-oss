@@ -262,7 +262,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
         }
         // A cancel that landed while sending stays a cancel, and a result the line refused is not done.
         const finished = Date.now()
-        db.run('UPDATE errands SET result = ? WHERE id = ?', [JSON.stringify({ texts, send: outcomes }), errand.id])
+        db.run('UPDATE errands SET result = ? WHERE id = ?', [JSON.stringify({ ...written, send: outcomes }), errand.id])
         db.run("UPDATE errands SET status = ?, updated = ? WHERE id = ? AND status = 'running'",
           [written.failed || !sent ? 'failed' : 'done', finished, errand.id])
         // A turn that saves the thread after this moment means they answered, so no check-in.
