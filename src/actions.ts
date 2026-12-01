@@ -5,7 +5,7 @@ const MESSAGING = new Set(['reply', 'react_to_message', 'update_message', 'delet
 // The whole message has to be a yes. "ok so what's the total" is a question, not an approval.
 const AGREE = '(?:yes|yep|yeah|yup|ya|y|ok|okay|k|sure|please|pls|thanks|do it|go ahead|go for it|send it|book it|buy it|order it|place it|confirm|confirmed|approve|approved|sounds good|looks good|perfect|lgtm)'
 const YES = new RegExp('^' + AGREE + '(?:[\\s,.!]+' + AGREE + ')*[\\s.!]*$', 'i')
-const PRICE = /(?:[$€£]\s?\d|\d\s?(?:usd|dollars)\b)/i
+export const PRICE = /(?:[$€£]\s?\d|\d\s?(?:usd|dollars)\b)/i
 const SPENDS = /(?:^|_)(?:buy|pay|checkout|purchase)$/
 // A saved result of a confirmed checkout.
 const SPENT = /\{"tool":"(?:[^"]*_)?(?:buy|pay|checkout|purchase)","input":\{[^{}]*"confirm":"[^"]/

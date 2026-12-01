@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createKeikiHandler, type CreateKeikiHandlerOptions, type KeikiTurnContext } from '@onkeiki/ai-sdk'
 import { createTurnClient, signTurnAuth } from '@onkeiki/channels'
-import { keikiActions } from './actions'
+import { keikiActions, PRICE } from './actions'
 import { APICallError, generateText, isStepCount, tool, type LanguageModel, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { createPhotoInput, fetchPhoto } from './photos'
@@ -89,8 +89,9 @@ const isTimedTrip = (text = '') =>
 
 function formatReply(text: string, input?: string) {
   // A closing question after a price is the ask a yes answers, so it stays.
-  const formatted = /[$€£]\s?\d/.test(text) ? replyText(text) : replyText(text).replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
-  if (!/\bjust (?:give me )?the number\b/i.test(input ?? '')) return formatted
+  const full = replyText(text)
+  const formatted = full.replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
+  if (!/\bjust (?:give me )?the number\b/i.test(input ?? '')) return PRICE.test(formatted) ? full : formatted
   const exact = formatted.match(/^([+-]?\d[\d,]*(?:\.\d+)?)(?:\.)?$/)
     ?? formatted.match(/^(?:the (?:answer|result) )?[^.\n?]*?(?:\bis\s+|\bequals\s+|=\s*)([+-]?\d[\d,]*(?:\.\d+)?)\.?$/i)
   return exact?.[1] ?? formatted
