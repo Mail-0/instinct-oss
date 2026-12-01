@@ -22,6 +22,14 @@ test('spending needs a quoted price and a plain yes in the newest message', () =
   expect(approvedToSpend([...quote, { role: 'user', content: 'ok wait' }])).toBe(false)
   expect(approvedToSpend([{ role: 'user', content: 'buy it' }, { role: 'assistant', content: 'Which one?' }, { role: 'user', content: 'yes' }])).toBe(false)
   expect(approvedToSpend([...quote, { role: 'user', content: 'yes' }, { role: 'user', content: 'what time is it' }])).toBe(false)
+  // A yes to something else, long after the quote.
+  expect(approvedToSpend([...quote, { role: 'user', content: 'not now' }, { role: 'assistant', content: 'Want a reminder tomorrow?' }, { role: 'user', content: 'yes' }])).toBe(false)
+  // The search result before the quote does not use the yes up; the checkout after it does.
+  const searched: ModelMessage = { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"ask":"peonies"},"output":{"confirm":"h1"}}' }
+  expect(approvedToSpend([quote[0]!, searched, quote[1]!, { role: 'user', content: 'yes' }])).toBe(true)
+  const bought: ModelMessage[] = [...quote, { role: 'user', content: 'yes' }, { role: 'assistant', content: 'Ordered, $64, arrives Sat.' },
+    { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"confirm":"h1"},"output":{"ok":true}}' }]
+  expect(approvedToSpend([...bought, { role: 'user', content: 'thanks' }])).toBe(false)
 })
 
 test('keiki actions drop messaging tools and hold checkout until approval', async () => {
