@@ -194,6 +194,7 @@ test('a cancel during the send stops the rest, and a result the line refuses is 
     await state.runErrands()
     const rows = await tools.list_errands!.execute!({}, options) as { request: string; status: string }[]
     expect(Object.fromEntries(rows.map(({ request, status }) => [request, status]))).toEqual({ 'two bubbles': 'cancelled', refused: 'failed' })
+    expect((rows as unknown as { result: string }[]).map(({ result }) => JSON.parse(result).send).sort()).toEqual([['accepted'], ['failed']])
     expect(state.history.load(sender)).toEqual([{ role: 'assistant', content: 'first' }])
     sent.length = 0
     await state.runFollowUps(new Date(Date.now() + 30 * 3_600_000).setUTCHours(12, 0, 0, 0))
@@ -242,6 +243,9 @@ test('a second errand result does not count as an answer to the first', async ()
     await state.runFollowUps(noon)
     await state.runFollowUps(noon)
     expect(sent.sort()).toEqual(['still want asana?', 'still want trello?'])
+    // Neither check-in pushed the other past its window.
+    await state.runFollowUps(new Date(noon + 24 * 3_600_000).setUTCHours(12, 0, 0, 0))
+    expect(sent).toHaveLength(2)
   } finally {
     state.close()
   }
@@ -270,13 +274,21 @@ test('a restart during delivery sends the text it already wrote', async () => {
 })
 
 test('forgetting everything also erases past reminder texts, and a result in another script is kept', async () => {
-  const state = createState(':memory:', async () => ({ status: 'accepted' }))
+  let forgetNow = async () => {}
+  const state = createState(':memory:', async () => {
+    await forgetNow()
+    return { status: 'accepted' }
+  })
   try {
     const tools = state.tools(sender)
     await tools.schedule_reminder!.execute!({ at: new Date(Date.now() + 60_000).toISOString(), text: 'call the clinic' }, options)
     await state.deliverDue(Date.now() + 120_000)
     expect(await tools.list_reminder_receipts!.execute!({}, options)).toHaveLength(1)
     await tools.forget.execute!({ scope: 'everything' }, options)
+    expect(await tools.list_reminder_receipts!.execute!({}, options)).toEqual([])
+    await tools.schedule_reminder!.execute!({ at: new Date(Date.now() + 60_000).toISOString(), text: 'call the dentist' }, options)
+    forgetNow = async () => void await tools.forget.execute!({ scope: 'everything' }, options)
+    await state.deliverDue(Date.now() + 120_000)
     expect(await tools.list_reminder_receipts!.execute!({}, options)).toEqual([])
     expect(toBubbles('はい、土曜日に届きます。')).toEqual(['はい、土曜日に届きます。'])
   } finally {
