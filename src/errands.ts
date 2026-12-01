@@ -13,7 +13,7 @@ export function toBubbles(text: string, verifiedUrls: Iterable<string> = []): st
   const links = [...new Set(text.match(url) ?? [])].map((link) => link.replace(/[.,;]+$/, '')).filter((link) => verified.has(link))
   const bubbles = text.split(/\n\s*\n/)
     .map((part) => part.replace(url, '').replace(/\s*[\u2014\u2013]\s*/g, ', ').replace(/\*\*|^#+\s*/gm, '').replace(/[ \t]+/g, ' ').replace(/\s+([.,;:])/g, '$1').trim())
-    .filter((part) => /[a-z0-9]/i.test(part))
+    .filter((part) => /[\p{L}\p{N}]/u.test(part))
     .slice(0, 2)
     .map((part) => part.slice(0, 320))
   return [...bubbles, ...links.slice(0, 2)]

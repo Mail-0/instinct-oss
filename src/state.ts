@@ -56,6 +56,8 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
     return db.run('DELETE FROM notes WHERE sender = ? AND key = ?', [sender, key]).changes > 0
   })
   const settle = db.transaction((reminder: Reminder, outcome: SendOutcome, now: number) => {
+    // Cancelled or forgotten while it was sending: keep no record of it.
+    if (!db.query('SELECT 1 FROM reminders WHERE id = ?').get(reminder.id)) return
     if (outcome.status === 'retry' && now - reminder.due < 60 * 60 * 1000) {
       db.run('UPDATE reminders SET next_attempt = ? WHERE id = ?', [now + (outcome.retryAfterMs ?? 60_000), reminder.id])
       return
@@ -83,9 +85,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
       return []
     }
   }
-  const saveHistory = (sender: string, messages: ModelMessage[]) => {
-    // The turn that asked to forget must not write the thread straight back.
-    if (forgotten.delete(sender)) return
+  const saveHistory = (sender: string, messages: ModelMessage[], updated = Date.now()) => {
     const text = messages.flatMap((message): ModelMessage[] => {
       if (message.role !== 'user' && message.role !== 'assistant') return []
       const content = typeof message.content === 'string' ? message.content
@@ -93,7 +93,17 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
       return content ? [{ role: message.role, content }] : []
     }).slice(-24)
     db.run('INSERT INTO history VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET messages = excluded.messages, updated = excluded.updated',
-      [sender, JSON.stringify(text), Date.now()])
+      [sender, JSON.stringify(text), updated])
+  }
+  // Texts sent outside a turn since the contact's last turn began. A turn in flight saves the thread it loaded, so these are added back.
+  const offTurn = new Map<string, ModelMessage[]>()
+  const appendHistory = (sender: string, content: string, at: number) => {
+    if (forgotten.has(sender)) return
+    const message: ModelMessage = { role: 'assistant', content }
+    // The thread's time only moves when a turn saves it, so our own text never reads as their answer to an errand.
+    const before = db.query<{ updated: number }, [string]>('SELECT updated FROM history WHERE sender = ?').get(sender)?.updated
+    saveHistory(sender, [...loadHistory(sender), message], before ?? at)
+    offTurn.set(sender, [...offTurn.get(sender) ?? [], message].slice(-24))
   }
   const startErrand = (sender: string, request: string) => {
     const active = db.query<{ n: number }, [string]>("SELECT count(*) AS n FROM errands WHERE sender = ? AND status IN ('queued', 'running')").get(sender)!.n
@@ -134,13 +144,14 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
           inputSchema: z.object({ scope: z.enum(['chat', 'everything']) }),
           execute: ({ scope }) => {
             forgotten.add(sender)
+            offTurn.delete(sender)
             db.run('DELETE FROM history WHERE sender = ?', [sender])
             const recent = db.query<{ key: string }, [string, number]>('SELECT key FROM notes WHERE sender = ? AND changed >= ?').all(sender, Date.now() - 30 * 60_000)
             for (const { key } of recent) removeNote(sender, key)
             if (scope === 'everything') {
               if (working?.sender === sender) working.abort.abort()
               db.run('DELETE FROM follow_ups WHERE errand IN (SELECT id FROM errands WHERE sender = ?)', [sender])
-              for (const table of ['errands', 'reminders', 'notes']) db.run('DELETE FROM ' + table + ' WHERE sender = ?', [sender])
+              for (const table of ['errands', 'reminders', 'reminder_receipts', 'notes']) db.run('DELETE FROM ' + table + ' WHERE sender = ?', [sender])
             }
             return { forgotten: scope, notes_removed: recent.map(({ key }) => key) }
           },
@@ -204,33 +215,58 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
         } : {}),
       }
     },
-    history: { load: loadHistory, save: saveHistory },
+    history: {
+      load(sender: string) {
+        offTurn.delete(sender)
+        return loadHistory(sender)
+      },
+      save(sender: string, messages: ModelMessage[]) {
+        const missed = offTurn.get(sender) ?? []
+        offTurn.delete(sender)
+        // The turn that asked to forget must not write the thread straight back.
+        if (!forgotten.delete(sender)) saveHistory(sender, [...messages, ...missed])
+      },
+    },
     errands: errandsEnabled ? { start: startErrand } : undefined,
     async runErrands(now = Date.now()) {
       if (!sendReminder || !runErrand || working) return
-      const errand = db.query<Errand, []>("SELECT id, sender, request FROM errands WHERE status = 'queued' ORDER BY created LIMIT 1").get()
+      const errand = db.query<Errand & { result: string | null }, []>("SELECT id, sender, request, result FROM errands WHERE status = 'queued' ORDER BY created LIMIT 1").get()
       if (!errand) return
       const abort = new AbortController()
       working = { id: errand.id, sender: errand.sender, abort }
       db.run("UPDATE errands SET status = 'running', updated = ? WHERE id = ?", [now, errand.id])
-      const isLive = () => db.query<{ status: string }, [string]>('SELECT status FROM errands WHERE id = ?').get(errand.id)?.status === 'running'
+      const status = () => db.query<{ status: string }, [string]>('SELECT status FROM errands WHERE id = ?').get(errand.id)?.status
       try {
-        const bubbles = await runErrand(errand, AbortSignal.any([abort.signal, AbortSignal.timeout(10 * 60_000)])).catch(() => [] as string[])
-        if (!isLive()) return
-        const failed = bubbles.length === 0
-        const texts = failed ? ["couldn't finish this one: " + errand.request.slice(0, 120)] : bubbles
+        // Texts written before a restart go out as they were, so a reused send key never carries different words.
+        let written: { texts: string[]; failed: boolean } | undefined
+        try {
+          written = errand.result ? JSON.parse(errand.result) : undefined
+        } catch {}
+        if (!written) {
+          const bubbles = await runErrand(errand, AbortSignal.any([abort.signal, AbortSignal.timeout(10 * 60_000)])).catch(() => [] as string[])
+          if (status() !== 'running') return
+          const failed = bubbles.length === 0
+          written = { texts: failed ? ["couldn't finish this one: " + errand.request.slice(0, 120)] : bubbles, failed }
+          db.run('UPDATE errands SET result = ? WHERE id = ?', [JSON.stringify(written), errand.id])
+        }
+        const { texts } = written
         const outcomes: SendOutcome['status'][] = []
+        let sent = 0
         for (const [i, text] of texts.entries()) {
+          if (status() !== 'running') break
           const outcome = await sendReminder({ id: 'errand-' + errand.id + '-' + i, sender: errand.sender, text })
             .catch((): SendOutcome => ({ status: 'delivery_unknown', code: 'transport_error' }))
           outcomes.push(outcome.status)
           if (outcome.status === 'failed' || outcome.status === 'retry') break
+          sent++
         }
-        db.run('UPDATE errands SET status = ?, result = ?, updated = ? WHERE id = ?',
-          [failed ? 'failed' : 'done', JSON.stringify({ texts, send: outcomes }), Date.now(), errand.id])
-        saveHistory(errand.sender, [...loadHistory(errand.sender), { role: 'assistant', content: texts.join('\n') }])
-        // Anything saved to the thread after this moment means they answered, so no check-in.
-        db.run('UPDATE errands SET updated = (SELECT updated FROM history WHERE sender = ?) WHERE id = ?', [errand.sender, errand.id])
+        // A cancel that landed while sending stays a cancel, and a result the line refused is not done.
+        const finished = Date.now()
+        db.run('UPDATE errands SET result = ? WHERE id = ?', [JSON.stringify({ ...written, send: outcomes }), errand.id])
+        db.run("UPDATE errands SET status = ?, updated = ? WHERE id = ? AND status = 'running'",
+          [written.failed || !sent ? 'failed' : 'done', finished, errand.id])
+        // A turn that saves the thread after this moment means they answered, so no check-in.
+        if (sent && status()) appendHistory(errand.sender, texts.slice(0, sent).join('\n'), finished)
         db.run('DELETE FROM errands WHERE sender = ? AND created < ?', [errand.sender, Date.now() - 30 * 24 * 60 * 60 * 1000])
       } finally {
         working = undefined
@@ -256,7 +292,7 @@ export function createState(path: string, sendReminder?: SendReminder, runErrand
       const outcome = await sendReminder({ id: 'follow-up-' + errand.id, sender: errand.sender, text })
         .catch((): SendOutcome => ({ status: 'retry', code: 'transport_error' }))
       if (outcome.status === 'accepted' || outcome.status === 'queued') {
-        saveHistory(errand.sender, [...loadHistory(errand.sender), { role: 'assistant', content: text }])
+        appendHistory(errand.sender, text, Date.now())
       }
     },
     async deliverDue(now = Date.now()) {

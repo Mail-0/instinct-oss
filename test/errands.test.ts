@@ -53,8 +53,10 @@ test('a cancelled errand sends nothing and a failed one says so', async () => {
     state.errands!.start(sender, 'job the model cannot finish')
     await state.runErrands()
     expect(sent).toEqual(["couldn't finish this one: job the model cannot finish"])
-    const rows = await tools.list_errands!.execute!({}, options) as { status: string }[]
+    const rows = await tools.list_errands!.execute!({}, options) as { status: string; result: string | null }[]
     expect(rows.map(({ status }) => status).sort()).toEqual(['cancelled', 'failed'])
+    // Kept with the result, so a restart cannot turn the failure into a finished errand.
+    expect(JSON.parse(rows.find(({ status }) => status === 'failed')!.result!).failed).toBe(true)
   } finally {
     state.close()
   }
@@ -169,6 +171,147 @@ test('a corrected note keeps its last value, and forget erases the chat and then
     expect(await tools.list_notes.execute!({}, options)).toEqual([])
     expect(await tools.list_errands!.execute!({}, options)).toEqual([])
     expect(state.history.load('+12025550199')).toHaveLength(1)
+  } finally {
+    state.close()
+  }
+})
+
+test('a cancel during the send stops the rest, and a result the line refuses is not recorded as sent', async () => {
+  let cancel = async () => {}
+  const sent: string[] = []
+  const state = createState(':memory:', async ({ text }) => {
+    sent.push(text)
+    await cancel()
+    return { status: text === 'refused' ? 'failed' : 'accepted' }
+  }, async ({ request }) => request === 'refused' ? ['refused', 'never tried'] : ['first', 'second'],
+  { timeZone: 'UTC', write: async () => 'still want it?' })
+  try {
+    const tools = state.tools(sender)
+    const { id } = state.errands!.start(sender, 'two bubbles')
+    cancel = async () => void await tools.cancel_errand!.execute!({ id: id! }, options)
+    await state.runErrands()
+    expect(sent).toEqual(['first'])
+    cancel = async () => {}
+    state.errands!.start(sender, 'refused')
+    await state.runErrands()
+    const rows = await tools.list_errands!.execute!({}, options) as { request: string; status: string }[]
+    expect(Object.fromEntries(rows.map(({ request, status }) => [request, status]))).toEqual({ 'two bubbles': 'cancelled', refused: 'failed' })
+    expect((rows as unknown as { result: string }[]).map(({ result }) => JSON.parse(result).send).sort()).toEqual([['accepted'], ['failed']])
+    expect(state.history.load(sender)).toEqual([{ role: 'assistant', content: 'first' }])
+    sent.length = 0
+    await state.runFollowUps(new Date(Date.now() + 30 * 3_600_000).setUTCHours(12, 0, 0, 0))
+    expect(sent).toEqual([])
+  } finally {
+    state.close()
+  }
+})
+
+test('an errand that finishes during a turn is kept by that turn, unless the turn forgot the chat', async () => {
+  const state = createState(':memory:', async () => ({ status: 'accepted' }), async ({ request }) => ['result of ' + request])
+  try {
+    const turn = [{ role: 'user' as const, content: 'quick question' }]
+    state.history.save(sender, turn)
+    const loaded = state.history.load(sender)
+    state.errands!.start(sender, 'florists')
+    await state.runErrands()
+    state.history.save(sender, [...loaded, { role: 'assistant', content: 'quick answer' }])
+    expect(state.history.load(sender).map(({ content }) => content)).toEqual(['quick question', 'quick answer', 'result of florists'])
+
+    const again = state.history.load(sender)
+    state.errands!.start(sender, 'bakeries')
+    await state.tools(sender).forget.execute!({ scope: 'chat' }, options)
+    await state.runErrands()
+    state.history.save(sender, [...again, { role: 'user', content: 'forget this chat' }])
+    expect(state.history.load(sender)).toEqual([])
+  } finally {
+    state.close()
+  }
+})
+
+test('a second errand result does not count as an answer to the first', async () => {
+  const sent: string[] = []
+  const state = createState(':memory:', async ({ text }) => {
+    sent.push(text)
+    return { status: 'accepted' }
+  }, async ({ request }) => [request + ' done'], { timeZone: 'UTC', write: async ({ request }) => 'still want ' + request + '?' })
+  try {
+    state.errands!.start(sender, 'trello')
+    await state.runErrands()
+    await Bun.sleep(5)
+    state.errands!.start(sender, 'asana')
+    await state.runErrands()
+    sent.length = 0
+    const noon = new Date(Date.now() + 30 * 3_600_000).setUTCHours(12, 0, 0, 0)
+    await state.runFollowUps(noon)
+    await state.runFollowUps(noon)
+    expect(sent.sort()).toEqual(['still want asana?', 'still want trello?'])
+    // Neither check-in pushed the other past its window.
+    await state.runFollowUps(new Date(noon + 24 * 3_600_000).setUTCHours(12, 0, 0, 0))
+    expect(sent).toHaveLength(2)
+  } finally {
+    state.close()
+  }
+})
+
+test('a restart during delivery sends the text it already wrote', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'instinct-test-'))
+  const path = join(dir, 'state.sqlite')
+  const first = createState(path, () => new Promise(() => {}), async () => ['written before the restart'])
+  first.errands!.start(sender, 'florists')
+  void first.runErrands()
+  await Bun.sleep(5)
+  const sent: { id: string; text: string }[] = []
+  const reopened = createState(path, async ({ id, text }) => {
+    sent.push({ id, text })
+    return { status: 'accepted' }
+  }, async () => ['written again'])
+  try {
+    await reopened.runErrands()
+    expect(sent.map(({ text }) => text)).toEqual(['written before the restart'])
+  } finally {
+    first.close()
+    reopened.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('a restart while saying an errand failed keeps it failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'instinct-test-'))
+  const path = join(dir, 'state.sqlite')
+  const first = createState(path, () => new Promise(() => {}), async () => [])
+  first.errands!.start(sender, 'florists')
+  void first.runErrands()
+  await Bun.sleep(5)
+  const reopened = createState(path, async () => ({ status: 'accepted' }), async () => ['written again'])
+  try {
+    await reopened.runErrands()
+    const rows = await reopened.tools(sender).list_errands!.execute!({}, options) as { status: string }[]
+    expect(rows.map(({ status }) => status)).toEqual(['failed'])
+  } finally {
+    first.close()
+    reopened.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('forgetting everything also erases past reminder texts, and a result in another script is kept', async () => {
+  let forgetNow = async () => {}
+  const state = createState(':memory:', async () => {
+    await forgetNow()
+    return { status: 'accepted' }
+  })
+  try {
+    const tools = state.tools(sender)
+    await tools.schedule_reminder!.execute!({ at: new Date(Date.now() + 60_000).toISOString(), text: 'call the clinic' }, options)
+    await state.deliverDue(Date.now() + 120_000)
+    expect(await tools.list_reminder_receipts!.execute!({}, options)).toHaveLength(1)
+    await tools.forget.execute!({ scope: 'everything' }, options)
+    expect(await tools.list_reminder_receipts!.execute!({}, options)).toEqual([])
+    await tools.schedule_reminder!.execute!({ at: new Date(Date.now() + 60_000).toISOString(), text: 'call the dentist' }, options)
+    forgetNow = async () => void await tools.forget.execute!({ scope: 'everything' }, options)
+    await state.deliverDue(Date.now() + 120_000)
+    expect(await tools.list_reminder_receipts!.execute!({}, options)).toEqual([])
+    expect(toBubbles('はい、土曜日に届きます。')).toEqual(['はい、土曜日に届きます。'])
   } finally {
     state.close()
   }
