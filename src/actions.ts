@@ -9,6 +9,8 @@ const PRICE = /(?:[$€£]\s?\d|\d\s?(?:usd|dollars)\b)/i
 const SPENDS = /(?:^|_)(?:buy|pay|checkout|purchase)$/
 // A saved result of a confirmed checkout.
 const SPENT = /\{"tool":"(?:[^"]*_)?(?:buy|pay|checkout|purchase)","input":\{[^{}]*"confirm":"[^"]/
+// A checkout that says nothing was placed leaves room for a new quote and a new yes.
+const NOT_PLACED = /"output":\{"(?:error"|status":"(?:error|unavailable|empty|failed|declined)")/
 
 function text({ content }: ModelMessage) {
   const raw = typeof content === 'string' ? content : content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(' ')
@@ -27,7 +29,7 @@ export function approvedToSpend(all: readonly ModelMessage[]) {
   while (start > 0 && all[start - 1]!.role === 'assistant') start--
   // The yes only covers what was texted right before it, and only until a purchase has used it.
   const asked = all.slice(start, last).map(text)
-  if (asked.some((message) => message.startsWith(TOOL_NOTE) && SPENT.test(message))) return false
+  if (asked.some((message) => message.startsWith(TOOL_NOTE) && SPENT.test(message) && !NOT_PLACED.test(message))) return false
   return asked.some((message) => !message.startsWith(TOOL_NOTE) && PRICE.test(message))
 }
 

@@ -30,6 +30,10 @@ test('spending needs a quoted price and a plain yes in the newest message', () =
   const bought: ModelMessage[] = [...quote, { role: 'user', content: 'yes' }, { role: 'assistant', content: 'Ordered, $64, arrives Sat.' },
     { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"confirm":"h1"},"output":{"ok":true}}' }]
   expect(approvedToSpend([...bought, { role: 'user', content: 'thanks' }])).toBe(false)
+  // A checkout that did not go through, followed by a new quote, can be approved again.
+  const requoted: ModelMessage[] = [...quote, { role: 'user', content: 'yes' }, { role: 'assistant', content: 'The price went up to $68 delivered Sat. Still want it?' },
+    { role: 'assistant', content: TOOL_NOTE + '{"tool":"opencommerce_buy","input":{"confirm":"h1"},"output":{"status":"error","reason":"cart changed"}}' }]
+  expect(approvedToSpend([...requoted, { role: 'user', content: 'yes' }])).toBe(true)
 })
 
 test('keiki actions drop messaging tools and hold checkout until approval', async () => {
