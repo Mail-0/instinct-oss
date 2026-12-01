@@ -1,0 +1,175 @@
+import { expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { toBubbles } from '../src/errands'
+import { createState } from '../src/state'
+
+const sender = '+12025550123'
+const options = { toolCallId: 'test', messages: [], context: {} }
+
+test('a background errand texts its result once and is recorded with the send outcome', async () => {
+  const sent: { id: string; text: string }[] = []
+  const state = createState(':memory:', async ({ id, text }) => {
+    sent.push({ id, text })
+    return { status: 'accepted' }
+  }, async ({ request }) => ['pick for ' + request, 'https://example.com/a'])
+  try {
+    const started = state.errands!.start(sender, 'compare three florists')
+    expect(started.started).toBe(true)
+    await state.runErrands()
+    await state.runErrands()
+    expect(sent.map(({ text }) => text)).toEqual(['pick for compare three florists', 'https://example.com/a'])
+    expect(new Set(sent.map(({ id }) => id)).size).toBe(2)
+    const [errand] = await state.tools(sender).list_errands!.execute!({}, options) as { status: string; result: string }[]
+    expect(errand!.status).toBe('done')
+    expect(JSON.parse(errand!.result).send).toEqual(['accepted', 'accepted'])
+    expect(state.history.load(sender).at(-1)).toEqual({ role: 'assistant', content: 'pick for compare three florists\nhttps://example.com/a' })
+  } finally {
+    state.close()
+  }
+})
+
+test('a cancelled errand sends nothing and a failed one says so', async () => {
+  const sent: string[] = []
+  let release = () => {}
+  const state = createState(':memory:', async ({ text }) => {
+    sent.push(text)
+    return { status: 'accepted' }
+  }, ({ request }, signal) => request === 'slow job that gets cancelled'
+    ? new Promise((resolve, reject) => {
+      release = () => resolve(['late result'])
+      signal.addEventListener('abort', () => reject(new Error('aborted')))
+    })
+    : Promise.reject(new Error('model down')))
+  try {
+    const tools = state.tools(sender)
+    const { id } = state.errands!.start(sender, 'slow job that gets cancelled')
+    const run = state.runErrands()
+    expect(await tools.cancel_errand!.execute!({ id: id! }, options)).toEqual({ cancelled: true })
+    release()
+    await run
+    expect(sent).toEqual([])
+    state.errands!.start(sender, 'job the model cannot finish')
+    await state.runErrands()
+    expect(sent).toEqual(["couldn't finish this one: job the model cannot finish"])
+    const rows = await tools.list_errands!.execute!({}, options) as { status: string }[]
+    expect(rows.map(({ status }) => status).sort()).toEqual(['cancelled', 'failed'])
+  } finally {
+    state.close()
+  }
+})
+
+test('errands are capped per contact and resume after a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'instinct-test-'))
+  const path = join(dir, 'state.sqlite')
+  const sent: string[] = []
+  const send = async ({ text }: { text: string }) => {
+    sent.push(text)
+    return { status: 'accepted' as const }
+  }
+  const first = createState(path, send, () => new Promise(() => {}))
+  for (let i = 0; i < 3; i++) expect(first.errands!.start(sender, 'errand number ' + i).started).toBe(true)
+  expect(first.errands!.start(sender, 'one too many').started).toBe(false)
+  void first.runErrands()
+  first.close()
+  const reopened = createState(path, send, async ({ request }) => [request])
+  try {
+    for (let i = 0; i < 3; i++) await reopened.runErrands()
+    expect(sent).toEqual(['errand number 0', 'errand number 1', 'errand number 2'])
+  } finally {
+    reopened.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('conversation history survives a restart as text only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'instinct-test-'))
+  const path = join(dir, 'state.sqlite')
+  const first = createState(path)
+  first.history.save(sender, [
+    { role: 'user', content: [{ type: 'text', text: 'what does this sign say' }, { type: 'image', image: new Uint8Array([1, 2, 3]) }] },
+    { role: 'assistant', content: 'no parking after 6 PM' },
+  ])
+  first.close()
+  const reopened = createState(path)
+  try {
+    expect(reopened.history.load(sender)).toEqual([
+      { role: 'user', content: 'what does this sign say' },
+      { role: 'assistant', content: 'no parking after 6 PM' },
+    ])
+    expect(reopened.history.load('+12025550124')).toEqual([])
+  } finally {
+    reopened.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test('errand results become short bubbles with only searched links', () => {
+  expect(toBubbles(
+    '**Farmgirl** peonies \u2014 $64 delivered Saturday. https://evil.example/x\n\nUrbanStems is $79.\n\nhttps://farmgirlflowers.com/peonies',
+    ['https://farmgirlflowers.com/peonies'],
+  )).toEqual(['Farmgirl peonies, $64 delivered Saturday.', 'UrbanStems is $79.', 'https://farmgirlflowers.com/peonies'])
+})
+
+test('checks in once on an unanswered errand, in daytime only, and never after they replied', async () => {
+  const sent: string[] = []
+  const state = createState(':memory:', async ({ text }) => {
+    sent.push(text)
+    return { status: 'accepted' }
+  }, async () => ['Trello fits five people'], { timeZone: 'UTC', write: async ({ request }) => 'did you set up ' + request + '?' })
+  try {
+    state.history.save(sender, [{ role: 'user', content: 'compare' }])
+    state.errands!.start(sender, 'trello')
+    await state.runErrands()
+    sent.length = 0
+    const done = Date.now()
+    const at = (hoursLater: number, hour: number) => new Date(done + hoursLater * 3_600_000).setUTCHours(hour, 0, 0, 0)
+
+    await state.runFollowUps(done + 3_600_000)
+    await state.runFollowUps(at(30, 3))
+    await state.runFollowUps(at(30, 22))
+    expect(sent).toEqual([])
+    await state.runFollowUps(at(30, 12))
+    await state.runFollowUps(at(31, 13))
+    expect(sent).toEqual(['did you set up trello?'])
+    expect(state.history.load(sender).at(-1)).toEqual({ role: 'assistant', content: 'did you set up trello?' })
+
+    state.errands!.start(sender, 'asana')
+    await state.runErrands()
+    await Bun.sleep(5)
+    state.history.save(sender, [...state.history.load(sender), { role: 'user', content: 'thanks, going with trello' }])
+    sent.length = 0
+    await state.runFollowUps(at(30, 12))
+    expect(sent).toEqual([])
+  } finally {
+    state.close()
+  }
+})
+
+test('a corrected note keeps its last value, and forget erases the chat and then everything', async () => {
+  const state = createState(':memory:', async () => ({ status: 'accepted' }), async () => ['done'])
+  try {
+    const tools = state.tools(sender)
+    await tools.save_note.execute!({ key: 'seat', value: 'window' }, options)
+    expect(await tools.save_note.execute!({ key: 'seat', value: 'aisle' }, options)).toEqual({ saved: true, previous: 'window' })
+    expect(await tools.list_notes.execute!({}, options)).toMatchObject([{ key: 'seat', value: 'aisle', previous: 'window' }])
+
+    state.history.save(sender, [{ role: 'user', content: 'my landlord is being awful' }])
+    state.history.save('+12025550199', [{ role: 'user', content: 'someone else' }])
+    await tools.forget.execute!({ scope: 'chat' }, options)
+    state.history.save(sender, [{ role: 'user', content: 'my landlord is being awful' }, { role: 'user', content: 'forget that' }])
+    expect(state.history.load(sender)).toEqual([])
+    expect(await tools.list_notes.execute!({}, options)).toEqual([])
+    state.history.save(sender, [{ role: 'user', content: 'hi again' }])
+    expect(state.history.load(sender)).toHaveLength(1)
+
+    state.errands!.start(sender, 'compare three florists')
+    await tools.forget.execute!({ scope: 'everything' }, options)
+    expect(await tools.list_notes.execute!({}, options)).toEqual([])
+    expect(await tools.list_errands!.execute!({}, options)).toEqual([])
+    expect(state.history.load('+12025550199')).toHaveLength(1)
+  } finally {
+    state.close()
+  }
+})

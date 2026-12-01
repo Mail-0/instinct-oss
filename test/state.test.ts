@@ -22,7 +22,7 @@ test('notes persist on the operator’s disk and stay scoped to a contact', asyn
   const reopened = createState(path)
   try {
     expect(await reopened.tools(other).list_notes.execute!({}, options)).toEqual([])
-    expect(await reopened.tools(sender).list_notes.execute!({}, options)).toEqual([{ key: 'seat', value: 'aisle' }])
+    expect(await reopened.tools(sender).list_notes.execute!({}, options)).toMatchObject([{ key: 'seat', value: 'aisle', previous: 'window' }])
     await reopened.tools(sender).remove_note.execute!({ key: 'seat' }, options)
     expect(await reopened.tools(sender).list_notes.execute!({}, options)).toEqual([])
   } finally {

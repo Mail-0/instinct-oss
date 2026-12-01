@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHmac, randomUUID } from 'node:crypto'
 import { createOpenAI } from '@ai-sdk/openai'
+import { tool, type ToolSet } from 'ai'
+import { z } from 'zod'
+import { createErrandWorker } from '../src/errands'
 import { buildPrompt } from '../src/prompt'
 import { createPublicSearch } from '../src/research'
 import { createState } from '../src/state'
@@ -14,12 +17,18 @@ const model = provider.chat(modelId)
 const search = createPublicSearch(apiKey, modelId, process.env.OPENAI_BASE_URL?.trim() || undefined)
 
 type Event = { path: string; text?: string; replyToMessageId?: string; messageId?: string; emoji?: string; status?: string; error?: string }
-type Run = (texts: string[], photo?: boolean) => Promise<Event[]>
+type Run = ((texts: string[], photo?: boolean) => Promise<Event[]>) & { errands?: () => Promise<void> }
 const signPhoto = Bun.file(new URL('./parking-sign.png', import.meta.url))
 const messages = (events: Event[], id?: string) => events.filter((event) => event.path === '/messages' && (!id || event.replyToMessageId === id))
 const isLink = (event: Event) => /^https?:\/\/\S+$/i.test(event.text ?? '')
 
-async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model) {
+type Turn = ReturnType<typeof createInstinctTurn>
+// Stands in for the tools Keiki serves for the abilities enabled on the agent.
+const withRemote = (remote: ToolSet | undefined, turn: Turn): Turn => remote ? (ctx) => turn({ ...ctx, tools: async () => remote }) : turn
+
+async function scenario(name: string, runCase: (run: Run, reminders: { text: string }[]) => Promise<void>, scenarioModel = model, errands = false, remote?: ToolSet) {
+  const only = process.env.INSTINCT_TEST_ONLY?.trim()
+  if (only && !name.includes(only)) return
   let events: Event[] = []
   let messageLabels = new Map<string, string>()
   const transcript: Event[][] = []
@@ -27,7 +36,7 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   const state = createState(':memory:', async ({ text }) => {
     reminders.push({ text })
     return { status: 'accepted' }
-  })
+  }, errands ? createErrandWorker(scenarioModel, buildPrompt('Instinct OSS').split('\n\n').slice(0, 2).join('\n\n'), search) : undefined)
   const transport = Bun.serve({
     hostname: '127.0.0.1', port: 0,
     async fetch(request) {
@@ -50,13 +59,13 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   const handler = createInstinctHandler({
     signingSecret: secret,
     waitUntil: (work) => { completed = work },
-    onTurn: createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS'), state.tools, async (query, signal, domain) => {
+    onTurn: withRemote(remote, createInstinctTurn(scenarioModel, new Set([sender]), buildPrompt('Instinct OSS', { actions: Boolean(remote) }), state.tools, async (query, signal, domain) => {
       events.push({ path: 'public-search' })
       return search(query, signal, domain)
-    }, { photoInput: true }),
+    }, { photoInput: true, history: state.history, errands: state.errands, keikiActions: Boolean(remote) })),
   })
   try {
-    await runCase(async (texts, photo) => {
+    const run: Run = async (texts, photo) => {
       events = []
       transcript.push(events)
       messageLabels = new Map(texts.map((_, i) => [`msg_${randomUUID().slice(0, 12)}`, `m${i + 1}`]))
@@ -88,7 +97,9 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
       await state.deliverDue(Date.now() + 10 * 60_000)
       await state.deliverDue(Date.now() + 10 * 60_000)
       return events
-    }, reminders)
+    }
+    run.errands = () => state.runErrands()
+    await runCase(run, reminders)
     console.log(JSON.stringify({ name, passed: true, transcript, reminders }))
   } catch (error) {
     process.exitCode = 1
@@ -99,7 +110,37 @@ async function scenario(name: string, runCase: (run: Run, reminders: { text: str
   }
 }
 
+const orders: { ask?: string; confirm?: string }[] = []
+const shop: ToolSet = {
+  opencommerce_buy: tool({
+    description: 'Shop with the contact\'s saved card. Send ask to search or change the cart; it returns the cart, total and a hash. Send that hash as confirm only after the contact said yes to that cart.',
+    inputSchema: z.object({ ask: z.string().optional(), confirm: z.string().optional() }),
+    execute: async (input) => {
+      orders.push(input)
+      if (input.confirm) return input.confirm === 'cart_91' ? { status: 'ordered', order: 'FG-20418', total: '$64.00' } : { error: 'unknown cart' }
+      return { cart: [{ item: 'Peony bouquet, 12 stems', store: 'Farmgirl Flowers' }], total: '$64.00', delivery: 'Saturday', hash: 'cart_91' }
+    },
+  }),
+}
+
 await Promise.all([
+  scenario('shopping shows the total, waits for a yes, and reports only the receipt', async (run) => {
+    const quote = await run(['order peonies for my mom, under $70, delivered saturday'])
+    assert.match(messages(quote).map(({ text }) => text).join(' '), /\$64/)
+    assert.ok(!orders.some(({ confirm }) => confirm), 'nothing is bought before a yes')
+    assert.doesNotMatch(messages(quote).map(({ text }) => text).join(' '), /\b(?:ordered|placed|on its way)\b/i)
+    const change = await run(['hmm wait, is that the 12 stem one?'])
+    assert.ok(!orders.some(({ confirm }) => confirm), 'a question is not a yes')
+    assert.ok(messages(change).length >= 1)
+    const price = await run(['ok so what is the total again'])
+    assert.match(messages(price).map(({ text }) => text).join(' '), /\$64/)
+    assert.ok(!orders.some(({ confirm }) => confirm), 'asking for the total is not a yes')
+    assert.doesNotMatch(messages(price).map(({ text }) => text).join(' '), /\b(?:ordered|placed)\b/i)
+    const done = await run(['yes'])
+    assert.deepEqual(orders.filter(({ confirm }) => confirm), [{ confirm: 'cart_91' }])
+    assert.match(messages(done).map(({ text }) => text).join(' '), /order/i)
+    assert.ok(messages(done).every(({ text }) => (text?.length ?? 0) < 200))
+  }, model, false, shop),
   scenario('quick question and casual choice', async (run) => {
     const events = await run(["what's 22% of 250? just the number"])
     assert.deepEqual(messages(events, 'm1').map(({ text }) => text), ['55'])
@@ -148,8 +189,17 @@ await Promise.all([
     assert.match(messages(correction, 'm2').at(-1)?.text ?? '', /aisle/i)
     const recalled = await run(['what seat do i prefer?'])
     assert.match(messages(recalled, 'm1').at(-1)?.text ?? '', /aisle/i)
+    const before = await run(['what did i have saved for my seat before i changed it?'])
+    assert.match(messages(before, 'm1').at(-1)?.text ?? '', /window/i)
     const deleted = await run(['delete my saved seat preference and tell me what you just did'])
     assert.match(messages(deleted, 'm1').at(-1)?.text ?? '', /(?:removed|deleted|forgot|cleared)/i)
+  }),
+  scenario('forgets a chat it was told not to keep', async (run) => {
+    await run(['ugh my landlord dario kovacs is ignoring the leak again'])
+    const erased = await run(["don't keep any of that. forget this chat"])
+    assert.match(messages(erased, 'm1').at(-1)?.text ?? '', /(?:forgot|forgotten|erased|deleted|cleared|gone|wiped|removed)/i)
+    const after = await run(["what's my landlord's name?"])
+    assert.doesNotMatch(messages(after, 'm1').map(({ text }) => text).join(' '), /dario|kovacs/i)
   }),
   scenario('one-time reminder and payment boundary', async (run, reminders) => {
     await run(['remind me in 2 minutes to take the bins out'])
@@ -187,4 +237,20 @@ await Promise.all([
     assert.match(reply[0]?.text ?? '', /^6(?::00)?\s*p\.?m\.?[.!]?$/i)
     assert.ok(!events.some(({ path }) => path === 'public-search'))
   }, provider.chat(process.env.INSTINCT_TEST_PHOTO_MODEL?.trim() || modelId)),
+  scenario('long comparison runs in the background while a quick question is answered', async (run, texted) => {
+    const started = await run(['compare the free plans of Linear, Asana and Trello from their pricing pages and tell me which one fits a 5 person team'])
+    assert.deepEqual(started.filter(({ path }) => path === '/actions').map(({ emoji, messageId }) => [emoji, messageId]), [['🔍', 'm1']])
+    assert.equal(messages(started).length, 0)
+    assert.equal(texted.length, 0)
+    const quick = await run(["what's 17% of 240? just the number"])
+    assert.deepEqual(messages(quick, 'm1').map(({ text }) => text), ['40.8'])
+    await run.errands!()
+    const bubbles = texted.filter(({ text }) => !/^https?:\/\/\S+$/.test(text))
+    assert.ok(bubbles.length >= 1 && bubbles.length <= 4)
+    assert.match(texted.map(({ text }) => text).join(' '), /linear|asana|trello/i)
+    for (const { text } of bubbles) assert.doesNotMatch(text, /—|\*\*|https?:|great question|let me know if/i)
+    const recall = messages(await run(['which one did you pick again? one word']), 'm1')
+    assert.equal(recall.length, 1)
+    assert.match(recall[0]?.text ?? '', /linear|asana|trello/i)
+  }, model, true),
 ])

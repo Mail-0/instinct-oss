@@ -1,6 +1,7 @@
 import { createOpenAI } from '@ai-sdk/openai'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { createErrandWorker, createFollowUpWriter } from './errands'
 import { buildPrompt } from './prompt'
 import { createPublicSearch } from './research'
 import { createReminderSender, createState } from './state'
@@ -26,17 +27,30 @@ if (Boolean(messagingKey) !== Boolean(line) || (line && !line.startsWith('line_'
 const statePath = process.env.INSTINCT_STATE_PATH?.trim() || 'data/instinct.sqlite'
 process.umask(0o077)
 mkdirSync(dirname(statePath), { recursive: true })
-const state = createState(statePath, messagingKey && line ? createReminderSender(messagingKey, line, allowed) : undefined)
 const modelId = process.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini'
+const keikiActions = process.env.INSTINCT_ENABLE_KEIKI_ACTIONS === '1'
+const voice = buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS', { actions: keikiActions })
+const search = createPublicSearch(openAIKey, modelId, baseURL)
+const tone = voice.split('\n\n').slice(0, 2).join('\n\n')
+// An IANA zone such as America/Chicago turns on next-day check-ins, sent 9am to 7pm in that zone.
+const followUpZone = process.env.INSTINCT_FOLLOW_UP_TIMEZONE?.trim()
+if (followUpZone) new Intl.DateTimeFormat('en-US', { timeZone: followUpZone })
+const state = createState(
+  statePath,
+  messagingKey && line ? createReminderSender(messagingKey, line, allowed) : undefined,
+  createErrandWorker(openai.chat(modelId), tone, search),
+  followUpZone ? { timeZone: followUpZone, write: createFollowUpWriter(openai.chat(modelId), tone) } : undefined,
+)
 const handler = createInstinctHandler({
   signingSecret,
   onTurn: createInstinctTurn(
     openai.chat(modelId),
     allowed,
-    buildPrompt(process.env.KEIKI_AGENT_NAME?.trim() || 'Instinct OSS'),
+    voice,
     state.tools,
-    createPublicSearch(openAIKey, modelId, baseURL),
-    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1' },
+    search,
+    { photoInput: process.env.INSTINCT_ENABLE_PHOTOS === '1',
+    keikiActions, history: state.history, errands: state.errands },
   ),
 })
 
@@ -53,4 +67,6 @@ const server = Bun.serve({
 console.log(`Instinct OSS is listening on port ${server.port}`)
 if (messagingKey) setInterval(() => {
   void state.deliverDue().catch(() => console.error('Could not process pending reminders.'))
+  void state.runErrands().catch(() => console.error('Could not run a background errand.'))
+  void state.runFollowUps().catch(() => console.error('Could not send a check-in.'))
 }, 5_000)

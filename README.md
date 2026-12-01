@@ -6,6 +6,8 @@ Instinct OSS is an open-source personal assistant you host. It answers in short 
 | --- | --- |
 | “Find a train from New York to Boston this Friday after 5 pm.” | Finds the operator’s schedule or booking page without guessing a departure, fare, or seat. |
 | “Find flowers for Saturday delivery under $70 in Brooklyn.” | Compares options and links you to the seller. You build the cart and pay. |
+| “Compare the free plans of Linear, Asana and Trello for five people.” | Tapbacks, works in the background, and texts the pick. It still answers your other texts meanwhile. |
+| “Order peonies for my mom, under $70.” | With Keiki actions on: texts the item and total, waits for your yes, then orders and reports the receipt. |
 | “Remember I like an aisle seat.” | Saves the preference on your server. |
 | “Remind me in 10 minutes to call the dentist.” | Schedules a one-time text from your server when reminders are configured. |
 | “What time does this sign say?” + a photo | Reads the photo when image input is enabled. |
@@ -27,9 +29,9 @@ Instinct OSS is an open-source personal assistant you host. It answers in short 
 3. Set `KEIKI_SIGNING_SECRET`, `OPENAI_API_KEY`, and `KEIKI_ALLOWED_SENDERS` on your Bun host. The allowlist is a comma-separated list of phone numbers in E.164 format, such as `+12025550123`. Run `bun start` behind your HTTPS proxy. The server listens on port 8789 by default; `GET /healthz` checks that it is up. The model key and signing secret are not sent by sync.
 4. Attach a dedicated [iMessage line](https://onkeiki.com/docs/channels#imessage-lines) in **Channels** with group chats off. Text from an approved number and try two unrelated questions in quick succession, then a longer search. Group chats and Apple ID email handles are not supported.
 
-There is no Keiki-hosted preview or fallback. Keep the Bun process running. Set `INSTINCT_STATE_PATH` to a persistent volume (default `data/instinct.sqlite`) and use one process per database. Explicit notes and pending reminders persist there; recent chat context stays in process memory and is lost on restart. The runtime ignores the prompt, history, and tool catalog from Keiki’s turn envelope. Keiki still processes and may retain messages as part of operating the line.
+There is no Keiki-hosted preview or fallback. Keep the Bun process running. Set `INSTINCT_STATE_PATH` to a persistent volume (default `data/instinct.sqlite`) and use one process per database. Explicit notes and pending reminders persist there; the last 24 text messages per contact and background errands persist there too (photos and tool data are not kept in chat history). A corrected note keeps its previous value, so “what was it before?” works. “Forget this chat” erases the saved conversation and anything noted in the last 30 minutes, and “forget everything about me” also erases that contact's notes, reminders, and errands. The runtime ignores the prompt, history, and tool catalog from Keiki’s turn envelope. Keiki still processes and may retain messages as part of operating the line.
 
-The model and public web search use your model provider account. `OPENAI_MODEL` defaults to `gpt-4.1-mini` on OpenAI. To use another provider, set `OPENAI_BASE_URL` and choose a model that supports Chat Completions with tool calls and cited web search through Responses. The starter does not automate logged-in browsing, checkout, bookings, or third-party messages. Don’t text it credentials, card details, or verification codes.
+The model and public web search use your model provider account. `OPENAI_MODEL` defaults to `gpt-4.1-mini` on OpenAI. To use another provider, set `OPENAI_BASE_URL` and choose a model that supports Chat Completions with tool calls and cited web search through Responses. Out of the box it does not browse logged-in sites, check out, book, or message other people; [Keiki actions](#let-it-act) add those. Don’t text it credentials, card details, or verification codes.
 
 To enable photo input, set `INSTINCT_ENABLE_PHOTOS=1` and use a vision-capable model. The server downloads at most two JPEG, PNG, or WebP images per turn, up to 4 MiB each, using Keiki's signed turn API. It sends them to the operator's model provider and does not store the image bytes. Other file types are not supported. For location-based errands, text a neighborhood or address; native location sharing and arrival triggers are not supported.
 
@@ -38,6 +40,18 @@ To enable photo input, set `INSTINCT_ENABLE_PHOTOS=1` and use a vision-capable m
 Create a separate live key scoped to this agent with `messaging:write`. Use [List connections](https://onkeiki.com/docs/agent-api#send-through-a-connected-channel) to find your dedicated iMessage connection ID. Set that ID as `KEIKI_LINE_CONNECTION_ID` and the key as `KEIKI_MESSAGING_KEY`, then restart. The local scheduler calls Keiki only to send the due text to an approved contact; no Keiki loops run. Without these settings the model cannot schedule texts.
 
 You can text “what happened to my reminder?” to check recent send outcomes. Accepted and queued are not device delivery. An unknown outcome is not sent again automatically, since the original may already have reached the phone. Check pending sends before replacing the messaging key: Keiki scopes its send keys to that credential.
+
+## Background errands and check-ins
+
+With reminders configured, a job that needs more than one search runs in the background. The assistant tapbacks the request, keeps answering other texts, and sends the result as one or two short bubbles plus source links when it is done. Each contact can have three errands running; “how's it going?” and “drop that” work. An errand interrupted by a restart runs again. Results are sent as new messages, not as replies to the original text.
+
+Set `INSTINCT_FOLLOW_UP_TIMEZONE` to an IANA zone such as `America/Chicago` to let it check in once on a finished errand you never answered, 20 to 48 hours later and only between 9 am and 7 pm in that zone.
+
+## Let it act
+
+Keiki can run abilities for the agent, such as shopping, a wallet with spending caps, a browser, files, location, and secure cards for anything sensitive. Turn on Shopping or Payments under the agent's abilities in the Keiki dashboard, set `KEIKI_ENABLE_BROWSER=1` for the browser, and list published capabilities such as `cards@1.0.0` in `KEIKI_CAPABILITIES` before `bun run sync`. Then set `INSTINCT_ENABLE_KEIKI_ACTIONS=1` on your host. Your model then sees those tools on each turn; they execute on Keiki.
+
+The server blocks any checkout or purchase authorization unless the assistant already texted a price and the contact's newest message is only a yes (“yes”, “go ahead”, “ok do it”). A question or a change is not a yes. Keiki applies its own confirmation and spending limits as well. Leave both settings unset to keep Keiki to the line only.
 
 ## Customize and test
 
@@ -48,7 +62,7 @@ bun run typecheck
 bun test
 ```
 
-The tests exercise signed dispatch, native reply and tapback requests, mid-turn arrivals, SQLite state, and reminder sends against local fixtures. With `OPENAI_API_KEY` set, `bun run test:live-model` also runs the real model and public web search through signed dispatch with synthetic texts. It prints the observed bubbles and uses a simulated line, so it does not send texts. Use the setup above to verify actual tapbacks, reply lines, and reminder delivery on your iPhone.
+The tests exercise signed dispatch, native reply and tapback requests, mid-turn arrivals, SQLite state, reminder sends, background errands, check-ins, and the spending gate against local fixtures. With `OPENAI_API_KEY` set, `bun run test:live-model` also runs the real model and public web search through signed dispatch with synthetic texts. It prints the observed bubbles and uses a simulated line, so it does not send texts; the shopping check uses a stand-in store tool. Use the setup above to verify actual tapbacks, reply lines, and reminder delivery on your iPhone.
 
 The photo check uses `OPENAI_MODEL` by default; set `INSTINCT_TEST_PHOTO_MODEL` to test another vision model on the same provider. The included sign fixture was read correctly by `google/gemini-2.5-flash` on OpenRouter.
 
