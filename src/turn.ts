@@ -88,7 +88,8 @@ const isTimedTrip = (text = '') =>
   /\b(?:today|tomorrow|tonight|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b|\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/i.test(text)
 
 function formatReply(text: string, input?: string) {
-  const formatted = replyText(text).replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
+  // A closing question after a price is the ask a yes answers, so it stays.
+  const formatted = /[$€£]\s?\d/.test(text) ? replyText(text) : replyText(text).replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
   if (!/\bjust (?:give me )?the number\b/i.test(input ?? '')) return formatted
   const exact = formatted.match(/^([+-]?\d[\d,]*(?:\.\d+)?)(?:\.)?$/)
     ?? formatted.match(/^(?:the (?:answer|result) )?[^.\n?]*?(?:\bis\s+|\bequals\s+|=\s*)([+-]?\d[\d,]*(?:\.\d+)?)\.?$/i)
