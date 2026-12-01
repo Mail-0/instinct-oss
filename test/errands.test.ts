@@ -275,6 +275,25 @@ test('a restart during delivery sends the text it already wrote', async () => {
   }
 })
 
+test('a restart while saying an errand failed keeps it failed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'instinct-test-'))
+  const path = join(dir, 'state.sqlite')
+  const first = createState(path, () => new Promise(() => {}), async () => [])
+  first.errands!.start(sender, 'florists')
+  void first.runErrands()
+  await Bun.sleep(5)
+  const reopened = createState(path, async () => ({ status: 'accepted' }), async () => ['written again'])
+  try {
+    await reopened.runErrands()
+    const rows = await reopened.tools(sender).list_errands!.execute!({}, options) as { status: string }[]
+    expect(rows.map(({ status }) => status)).toEqual(['failed'])
+  } finally {
+    first.close()
+    reopened.close()
+    rmSync(dir, { recursive: true })
+  }
+})
+
 test('forgetting everything also erases past reminder texts, and a result in another script is kept', async () => {
   let forgetNow = async () => {}
   const state = createState(':memory:', async () => {
