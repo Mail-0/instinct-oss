@@ -91,7 +91,7 @@ function formatReply(text: string, input?: string) {
   // A closing question after a price is the ask a yes answers, so it stays.
   const full = replyText(text)
   const formatted = full.replace(/(?<=[.!?])\s+(?:would you like me to|do you want me to|let me know (?:if|whether))\b[^.!?\n]*[.!?]?$/i, '')
-  if (!/\bjust (?:give me )?the number\b/i.test(input ?? '')) return PRICE.test(formatted) ? full : formatted
+  if (!/\bjust (?:give me )?the number\b/i.test(input ?? '')) return PRICE.test(full) ? full : formatted
   const exact = formatted.match(/^([+-]?\d[\d,]*(?:\.\d+)?)(?:\.)?$/)
     ?? formatted.match(/^(?:the (?:answer|result) )?[^.\n?]*?(?:\bis\s+|\bequals\s+|=\s*)([+-]?\d[\d,]*(?:\.\d+)?)\.?$/i)
   return exact?.[1] ?? formatted
